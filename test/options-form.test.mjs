@@ -51,9 +51,10 @@ test('parseAndValidateForm validates inputs and mergeOptions preserves unknown f
     redactPatternsText: '[{"pattern":"\\\\bfoo\\\\b","flags":"ix","replacement":"[X]"},"bar"]',
   })
   assert.equal(ok.ok, true)
-  assert.deepEqual(ok.patch.providerIds, ['pirten', 'pirten-2'])
-  assert.deepEqual(ok.patch.redactTerms, ['git.example.com', 'internal.invalid'])
-  assert.deepEqual(ok.patch.redactPatterns, [
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(ok.patch.providerIds), ['pirten', 'pirten-2'])
+  assert.deepEqual(plain(ok.patch.redactTerms), ['git.example.com', 'internal.invalid'])
+  assert.deepEqual(plain(ok.patch.redactPatterns), [
     { pattern: '\\bfoo\\b', flags: 'gi', replacement: '[X]' },
     'bar',
   ])
