@@ -1,0 +1,81 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { computeSafeHandoffCut, createArchiveHandoff, nonMediaTextBytes } from '../lib/archive.mjs'
+
+function msg(role, text) {
+  return { type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] }
+}
+
+test('computeSafeHandoffCut preserves system/developer prefix and never splits open tool pairs', () => {
+  const input = [
+    msg('system', 'sys-base'),
+    msg('developer', 'dev-rules'),
+    msg('user', 'initial-goal'),
+    { type: 'custom_tool_call', call_id: 'c1', name: 'read', input: 'file-a' },
+    { type: 'custom_tool_call_output', call_id: 'c1', output: 'content-a' },
+    msg('assistant', 'done-1'),
+    msg('user', 'next-step'),
+    { type: 'custom_tool_call', call_id: 'c2', name: 'edit', input: 'file-b' },
+    { type: 'custom_tool_call_output', call_id: 'c2', output: 'ok-b' },
+    msg('assistant', 'done-2'),
+    msg('user', 'final-ask'),
+  ]
+  const cut = computeSafeHandoffCut(input, 1)
+  assert.ok(cut)
+  assert.equal(cut.start, 2)
+  assert.equal(cut.retainedTurns, 2, 'must step back before open tool call c2 instead of splitting the pair')
+  assert.ok(cut.cut >= 6 && cut.cut <= 7)
+
+  const zeroKeep = computeSafeHandoffCut(input, 0)
+  assert.ok(zeroKeep)
+  assert.equal(input[zeroKeep.cut].role, 'user')
+  assert.equal(input[zeroKeep.cut].content[0].text, 'final-ask')
+})
+
+test('createArchiveHandoff writes 0600 JSONL, strips huge inline media/encrypted blobs, and builds concise digest', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pirten-archive-'))
+  try {
+    const bigBase64 = 'A'.repeat(2048)
+    const input = [
+      msg('system', 'keep-system'),
+      msg('user', 'initial task alpha'),
+      { type: 'reasoning', id: 'rs_1', encrypted_content: bigBase64, summary: [{ type: 'summary_text', text: 'thinking' }] },
+      { type: 'function_call', call_id: 'call_1', name: 'scan_files', arguments: '{"dir":"src"}' },
+      { type: 'function_call_output', call_id: 'call_1', output: [{ type: 'input_text', text: 'found rail.js' }, { type: 'input_image', image_url: `data:image/png;base64,${bigBase64}` }] },
+      msg('assistant', 'Finished scanning src/rail.js with 0 failures'),
+      msg('user', 'second step beta'),
+      msg('assistant', 'latest progress summary'),
+      msg('user', 'third ask'),
+    ]
+    assert.ok(nonMediaTextBytes(input) < 4000, 'inline image base64 must be excluded from nonMediaTextBytes')
+    const handoff = createArchiveHandoff(input, { archiveDir: dir, keepTurns: 0, generation: 1 })
+    assert.ok(handoff)
+    assert.equal(handoff.input[0].role, 'system')
+    assert.equal(handoff.input[1].role, 'user')
+    assert.equal(handoff.input[2].content[0].text, 'third ask')
+    const note = handoff.handoffMessage.content[0].text
+    assert.match(note, /归档路径：/)
+    assert.match(note, /initial task alpha/)
+    assert.match(note, /latest progress summary/)
+    assert.match(note, /scan_files/)
+    assert.equal(note.includes(bigBase64), false)
+
+    assert.equal((await stat(dir)).mode & 0o777, 0o700)
+    assert.equal((await stat(handoff.archive.filePath)).mode & 0o777, 0o600)
+    const raw = await readFile(handoff.archive.filePath, 'utf8')
+    assert.equal(raw.includes(bigBase64), false, 'large inline media and encrypted blobs must be omitted from text archive')
+    assert.match(raw, /omitted_inline_chars/)
+    assert.match(raw, /found rail\.js/)
+    assert.equal((await readdir(dir)).length, 1)
+
+    // Identical prefix reuses existing file (cache hit).
+    const second = createArchiveHandoff(input, { archiveDir: dir, keepTurns: 0, generation: 1 })
+    assert.equal(second.archive.cacheHit, true)
+    assert.equal(second.archive.filePath, handoff.archive.filePath)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

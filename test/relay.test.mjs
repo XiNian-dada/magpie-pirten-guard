@@ -542,3 +542,86 @@ test('close() drains in-flight requests gracefully before releasing the server',
     assert.equal(f.relay.status.failed, 0)
   } finally { await f.dispose() }
 })
+
+test('opt-in archive handoff rolls over proactively, caches identical prefix, and stays off by default', async () => {
+  const seen = []
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      seen.push({ sid: req.headers['x-session-id'], body: JSON.parse(raw) })
+      response(res, 200, { ok: true })
+    })
+  }, { handoffMode: 'archive', handoffEvery: 2, handoffKeepTurns: 1 })
+  try {
+    const mk = (role, text) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] })
+    const h = [
+      mk('system', 'sys-keep'),
+      mk('user', 'initial-goal-marker'),
+      mk('assistant', 'step-1-done'),
+      mk('user', 'step-2-ask'),
+      mk('assistant', 'step-2-done'),
+      mk('user', 'step-3-ask'),
+    ]
+    const post = (input) => fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'orig-handoff-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    assert.equal((await post(h.slice(0, 4))).status, 200)
+    assert.equal((await post(h.slice(0, 5))).status, 200)
+    assert.equal((await post(h)).status, 200)
+    const h4 = [...h, mk('assistant', 'step-3-done'), mk('user', 'step-4-ask')]
+    assert.equal((await post(h4)).status, 200)
+
+    assert.equal(seen[0].sid, seen[1].sid)
+    assert.notEqual(seen[1].sid, seen[2].sid, 'proactive handoff must rotate to a fresh session alias')
+    assert.equal(seen[2].sid, seen[3].sid, 'follow-up turn must keep the same alias and handoff prefix for caching')
+    assert.equal(seen[2].body.input[0].role, 'system')
+    assert.match(seen[2].body.input[1].content[0].text, /自动本地存档交接 #1/)
+    assert.deepEqual(seen[2].body.input[1], seen[3].body.input[1], 'handoff prefix must remain byte-identical across subsequent turns')
+    const match = seen[2].body.input[1].content[0].text.match(/归档路径：(\/[^\n]+)/)
+    assert.ok(match)
+    assert.match(await readFile(match[1], 'utf8'), /initial-goal-marker/)
+    assert.equal(f.relay.status.handoffs, 1)
+  } finally { await f.dispose() }
+})
+
+test('reactive archive handoff recovers from 400 session_100 by dropping archived turns', async () => {
+  const seen = []
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      const body = JSON.parse(raw)
+      seen.push({ sid: req.headers['x-session-id'], body })
+      if (body.input.some(it => it.role === 'assistant' && JSON.stringify(it).includes('old-reply-0'))) {
+        response(res, 400, { error: { message: 'Pirten: 当前会话已达 100 轮上限，请新开会话继续' } })
+      } else {
+        response(res, 200, { ok: true })
+      }
+    })
+  }, { handoffMode: 'archive', handoffEvery: 90, handoffKeepTurns: 2 })
+  try {
+    const mk = (role, text) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] })
+    const input = [
+      mk('system', 'sys'),
+      mk('user', 'old-turn-0-full-raw'),
+      mk('assistant', 'old-reply-0'),
+      mk('user', 'live-user-ask'),
+    ]
+    const r = await fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'reactive-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    assert.equal(r.status, 200)
+    assert.equal(seen.length, 2)
+    assert.notEqual(seen[0].sid, seen[1].sid)
+    assert.equal(seen[1].body.input.at(-1).content[0].text, 'live-user-ask')
+    assert.equal(f.relay.status.handoffs, 1)
+    assert.equal(f.relay.status.retries, 1)
+  } finally { await f.dispose() }
+})
