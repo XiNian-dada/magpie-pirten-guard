@@ -625,3 +625,89 @@ test('reactive archive handoff recovers from 400 session_100 by dropping archive
     assert.equal(f.relay.status.retries, 1)
   } finally { await f.dispose() }
 })
+
+test('wrapup mode injects one wrap-up prompt, then rolls into a clean session with the model-written doc', async () => {
+  const { writeFile } = await import('node:fs/promises')
+  const seen = []
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      seen.push({ sid: req.headers['x-session-id'], body: JSON.parse(raw) })
+      response(res, 200, { ok: true })
+    })
+  }, { handoffMode: 'wrapup', handoffWrapUpAt: 1, handoffEvery: 5, handoffKeepTurns: 2 })
+  try {
+    const mk = (role, text) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] })
+    const post = (input) => fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'wrapup-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    const h1 = [mk('system', 'sys'), mk('user', 'scan 147 sites')]
+    assert.equal((await post(h1)).status, 200)
+    // Turn 2: count is 1 (>= handoffWrapUpAt), so relay injects wrap-up instruction while keeping same alias.
+    const h2 = [...h1, mk('assistant', 'scanned 120 sites'), mk('user', 'continue')]
+    assert.equal((await post(h2)).status, 200)
+    assert.equal(seen[0].sid, seen[1].sid)
+    const injectedText = seen[1].body.input.at(-1).content[0].text
+    assert.match(injectedText, /自动交接提醒/)
+    const docMatch = injectedText.match(/写入：(\/[^\n]+)/)
+    assert.ok(docMatch)
+    const docPath = docMatch[1]
+    // Simulate the model writing the handoff document before the next request.
+    await writeFile(docPath, '# 交接文档\n已完成 120/147 站，下一步扫描剩余 27 站。')
+    const h3 = [
+      ...h2,
+      { type: 'custom_tool_call', call_id: 'w1', name: 'write_file', input: docPath },
+      { type: 'custom_tool_call_output', call_id: 'w1', output: 'ok' },
+    ]
+    assert.equal((await post(h3)).status, 200)
+    assert.notEqual(seen[2].sid, seen[1].sid, 'rollover must switch to a fresh alias once doc is ready')
+    assert.equal(seen[2].body.input.length, 2, 'clean new session should contain only system + handoff message')
+    assert.match(seen[2].body.input[1].content[0].text, /<pirten-handoff-doc>/)
+    assert.match(seen[2].body.input[1].content[0].text, /已完成 120\/147 站/)
+    assert.equal(f.relay.status.handoffWrapUps, 1)
+    assert.equal(f.relay.status.handoffs, 1)
+    // Turn 4: follow-up turn keeps exact same handoff prefix and new alias.
+    const h4 = [...h3, mk('assistant', 'finished 27 remaining sites')]
+    assert.equal((await post(h4)).status, 200)
+    assert.equal(seen[3].sid, seen[2].sid)
+    assert.deepEqual(seen[3].body.input[1], seen[2].body.input[1])
+  } finally { await f.dispose() }
+})
+
+test('wrapup mode also accepts a fenced ```handoff reply from read-only sessions', async () => {
+  const seen = []
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      seen.push({ sid: req.headers['x-session-id'], body: JSON.parse(raw) })
+      response(res, 200, { ok: true })
+    })
+  }, { handoffMode: 'wrapup', handoffWrapUpAt: 1, handoffEvery: 5 })
+  try {
+    const mk = (role, text) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] })
+    const post = (input) => fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'wrapup-ro-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    const h1 = [mk('system', 'sys'), mk('user', 'review auth.js')]
+    assert.equal((await post(h1)).status, 200)
+    const h2 = [...h1, mk('assistant', 'checking'), mk('user', 'go on')]
+    assert.equal((await post(h2)).status, 200)
+    const h3 = [
+      ...h2,
+      mk('assistant', '```handoff\n# RO Handoff\nFound 2 issues in auth.js\n```'),
+      mk('user', 'continue'),
+    ]
+    assert.equal((await post(h3)).status, 200)
+    assert.notEqual(seen[2].sid, seen[1].sid)
+    assert.match(seen[2].body.input[1].content[0].text, /Found 2 issues in auth\.js/)
+    assert.equal(seen[2].body.input[2].content[0].text, 'continue')
+  } finally { await f.dispose() }
+})

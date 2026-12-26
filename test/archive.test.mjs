@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { computeSafeHandoffCut, createArchiveHandoff, nonMediaTextBytes } from '../lib/archive.mjs'
+import { computeSafeHandoffCut, createArchiveHandoff, extractInlineHandoffFence, nonMediaTextBytes } from '../lib/archive.mjs'
 
 function msg(role, text) {
   return { type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] }
@@ -78,4 +78,19 @@ test('createArchiveHandoff writes 0600 JSONL, strips huge inline media/encrypted
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('extractInlineHandoffFence reads the latest fenced handoff block and keepTurns=0 cuts after tool output', () => {
+  const input = [
+    msg('system', 'sys'),
+    msg('user', 'task'),
+    { type: 'custom_tool_call', call_id: 'c1', name: 'write', input: 'doc' },
+    { type: 'custom_tool_call_output', call_id: 'c1', output: 'ok' },
+    msg('assistant', 'Here:\n```handoff\n# Handoff\nNext: run tests\n```\nDone.'),
+  ]
+  assert.equal(extractInlineHandoffFence(input), '# Handoff\nNext: run tests')
+  const toolTail = input.slice(0, 4)
+  const cut = computeSafeHandoffCut(toolTail, 0)
+  assert.ok(cut)
+  assert.equal(cut.cut, toolTail.length)
 })
