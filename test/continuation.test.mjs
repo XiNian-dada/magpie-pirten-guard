@@ -412,3 +412,13 @@ test('outbound redaction masks secret-like tokens without touching normal hyphen
   assert.ok(p2)
   assert.equal(p2.input[0].content[0].text, 'key [REDACTED_KEY] and [REDACTED_TOKEN] and [REDACTED_KEY]')
 })
+
+test('maxFoldExpandedBytes skips lossless JSON wrapping when expansion crosses threshold', () => {
+  const input = history(95)
+  const skipped = run({ input }, { options: { maxFoldExpandedBytes: 1000 } })
+  assert.equal(skipped, undefined, 'must skip expanding fold when projected size exceeds maxFoldExpandedBytes')
+  const disabled = run({ input }, { options: { maxFoldExpandedBytes: 0 } })
+  assert.ok(disabled, 'maxFoldExpandedBytes: 0 disables the guard')
+  const underCap = run({ input }, { options: { maxFoldExpandedBytes: 10 * 1024 * 1024 } })
+  assert.ok(underCap, 'requests below maxFoldExpandedBytes still fold normally')
+})

@@ -453,3 +453,91 @@ test('does not retry sensitive-content 400 and records category as sensitive_blo
     assert.equal(health.recentEvents[0].category, 'sensitive_blocked')
   } finally { await f.dispose() }
 })
+
+test('runtime.json dynamically toggles redacted key-name diagnostics and retryOn100 without restart', async () => {
+  let calls = 0
+  const secretAuth = 'Bearer TOP_SECRET_TOKEN_123'
+  const origSid = '01a2b32e-64ad-79f0-9f27-90d5a5fb1ec4'
+  const cookieVal = 'session_cookie=SECRET_COOKIE_VAL'
+  const f = await fixture((_req, res) => {
+    calls++
+    res.writeHead(400, { 'content-type': 'application/json', 'set-cookie': cookieVal })
+    res.end(JSON.stringify({ error: { message: 'Pirten: 当前会话已达 100 轮上限，请新开会话继续' } }))
+  })
+  try {
+    const runtimeFile = join(f.dir, 'runtime.json')
+    const diagFile = join(f.dir, 'sub', 'diag-shapes.jsonl')
+    await writeFile(runtimeFile, JSON.stringify({
+      rotateEvery: 2,
+      retryOn100: false,
+      diagEnabled: true,
+      diagFile,
+      diagMaxEntries: 5,
+      diagOnlyLimitErrors: true,
+    }))
+    const r = await fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: {
+        authorization: secretAuth,
+        cookie: 'client_ck=CLIENT_SECRET_CK',
+        'content-type': 'application/json',
+        'x-session-id': origSid,
+        'x-custom-leak': origSid,
+      },
+      body: JSON.stringify({
+        model: 'm',
+        extra_meta: { hidden: origSid },
+        input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: `prompt-secret ${origSid}` }] }],
+      }),
+    })
+    assert.equal(r.status, 400)
+    assert.equal(calls, 1, 'retryOn100: false must suppress retry without restart')
+    const health = await fetch(f.base + '/health').then(res => res.json())
+    assert.equal(health.runtimeActive, true)
+    assert.equal(health.runtimeError, null)
+    assert.equal(health.diagCount, 1)
+    assert.equal(health.diagLastError, null)
+    const raw = await readFile(diagFile, 'utf8')
+    assert.equal(raw.includes('TOP_SECRET_TOKEN_123'), false)
+    assert.equal(raw.includes('SECRET_COOKIE_VAL'), false)
+    assert.equal(raw.includes('CLIENT_SECRET_CK'), false)
+    assert.equal(raw.includes('prompt-secret'), false)
+    assert.equal(raw.includes(origSid), false)
+    const row = JSON.parse(raw.trim())
+    assert.equal(row.reqHasCookie, true)
+    assert.equal(row.respHasSetCookie, true)
+    assert.equal(row.respSetCookieCount, 1)
+    assert.deepEqual(row.outHeaderLeakNames, ['x-custom-leak'])
+    assert.deepEqual(row.bodyLeakPaths, ['extra_meta.hidden'])
+    assert.equal(row.origIdInInputText, true)
+    assert.equal(row.limitKind, 'session_100')
+    assert.equal((await stat(diagFile)).mode & 0o777, 0o600)
+  } finally { await f.dispose() }
+})
+
+test('close() drains in-flight requests gracefully before releasing the server', async () => {
+  let upstreamStarted
+  const startedPromise = new Promise(resolve => { upstreamStarted = resolve })
+  const f = await fixture((_req, res) => {
+    upstreamStarted()
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, drained: true }))
+    }, 150)
+  }, { drainTimeoutMs: 2000 })
+  try {
+    const inflightPromise = fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'drain-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input: [] }),
+    })
+    await startedPromise
+    const closePromise = f.relay.close()
+    const res = await inflightPromise
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { ok: true, drained: true })
+    await closePromise
+    assert.equal(f.relay.status.cancelled, 0)
+    assert.equal(f.relay.status.failed, 0)
+  } finally { await f.dispose() }
+})

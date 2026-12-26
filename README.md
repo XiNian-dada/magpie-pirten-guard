@@ -37,6 +37,8 @@
   - 持久化文件 `~/.config/magpie/pirten-continuation/sessions.json`（目录 `0700` / 文件 `0600`，原子写 + 带 `O_EXCL` 互斥保护的 PID 死锁回收，会话条目上限 `1024`），仅保存原会话标识的 SHA-256、随机 UUID `alias` 与计数；损坏 JSON 启动失败且不覆盖原文件。
   - 默认每 `90` 次请求前轮换 `alias`；同步轮换 `session_id` / `session-id` / `x-session-id` / `x-session-affinity`、`thread_id` / `thread-id` / `x-thread-id`、`conversation_id` / `conversation-id` / `x-conversation-id`、`x-codex-window-id`（保留 `:suffix`）、`x-codex-turn-metadata` 与 `body.client_metadata` 中的会话/线程/窗口/轮次标识（保留 `installation_id`）、`body.metadata` 中与原会话一致的标识、`prompt_cache_key`，以及与原会话 ID 相同的 `x-client-request-id`（独立请求 ID 保持原样）。
   - 仅当 HTTP 400 的 JSON `error.message`（或非 JSON 原文）匹配精准中文会话上限（`本会话累计调用已达 100 次上限`、`当前会话已达 100 轮上限`、`当前会话上下文已接近 250K 上限`）且尚未向客户端发送响应头时，换新 `alias` 重试一次（并发同批请求共用已轮换的新 `alias`，避免双倍轮换）。其他 400 / 403 / 429 一律原样透传不重试。若上游按单次请求体本身强校验 250K 上限而非会话状态锁定，则仅靠轮换别名无法通过，需另行精简或新开会话。
+  - 支持按 `mtime`（每秒最多检查一次）热加载同目录 `runtime.json`（默认 `~/.config/magpie/pirten-continuation/runtime.json`，无需重启进程）：可动态调整 `rotateEvery`、`retryOn100`、`retryOn250k`，以及开关仅记录键名与布尔值（不含任何值/正文/密钥/Cookie 内容）的脱敏诊断 `diagEnabled` / `diagFile` / `diagMaxEntries` / `diagOnlyLimitErrors`（写入异常会如实反映在 `/health` 的 `diagLastError` 中）。
+  - `relay.close()` 默认最多优雅排空 `drainTimeoutMs`（`15000ms`），先停收新请求并关闭空闲 keep-alive 连接，待在途流自然完成后再退出；超时后才强断剩余连接。
 - [lib/media.mjs](lib/media.mjs)（供 `pirten-relay` 可选调用的 `message` 媒体预处理）：
   - **仅改写 `message` 项**（`user` 与 checkpoint 附件），**保留 `custom_tool_call_output.output` 中的媒体块原样不变**，避免破坏模型主动调用 `view_image` 读图。
   - 仅处理内联 base64 载荷（严格 MIME/格式白名单 + 解码大小上限 + `0600` 文件权限，不走命令行参数传递 base64，不抓取远程 URL，不读取任意本地路径；`input_file.filename` 仅经清洗后用于提示文本，落盘路径固定为 `<sha256>.<ext>`）。
@@ -128,6 +130,7 @@ node <repo-dir>/bin/pirten-relay.mjs status --port 18886
 | `providerIds` | `["pirten", "pirten-2"]` | 生效的 Magpie 供应商 ID 列表 |
 | `triggerTurns` | `90` | 触发原文折叠的可见模型输出段阈值（范围 `2..99`） |
 | `maxRetainedTurns` | `14` | 折叠后保留的近期模型输出段数（范围 `1..triggerTurns-1`） |
+| `maxFoldExpandedBytes` | `1400000` | 折叠后体积若大于原体积且超过该字节阈值，跳过无损 JSON 折叠避免推高接近 250K 的上下文（`0` 关闭保护） |
 | `rotatePromptCacheKey` | `false` | 是否在每次折叠时按递增 epoch 生成新的 `prompt_cache_key` |
 | `stripContinuationFields` | `false` | 是否在未达折叠阈值时也移除 `previous_response_id` 与 `conversation` |
 | `redactSecrets` | `true` | 是否在出站文本字段中脱敏常见密钥/令牌模式（如 `sk-...`、PAT、JWT、私钥、长 `Bearer`），跳过 `encrypted_content` 与媒体数据 |

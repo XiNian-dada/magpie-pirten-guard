@@ -107,11 +107,13 @@ export function normalizeConfig(raw) {
   var retained = integer(source.maxRetainedTurns, 14, 1, trigger - 1);
   retained = Math.min(retained, trigger - 1);
   var providerIds = normalizeStringList(source.providerIds, 16, 64);
+  var maxFoldExpandedBytes = integer(source.maxFoldExpandedBytes, 1400000, 0, 67108864);
   return {
     enabled: source.enabled !== false,
     providerIds: providerIds.length > 0 ? providerIds : DEFAULT_PROVIDER_IDS.slice(),
     triggerTurns: trigger,
     maxRetainedTurns: retained,
+    maxFoldExpandedBytes: maxFoldExpandedBytes,
     rotatePromptCacheKey: source.rotatePromptCacheKey === true,
     stripContinuationFields: source.stripContinuationFields === true,
     redactSecrets: source.redactSecrets !== false,
@@ -248,6 +250,16 @@ function checkpoint(items) {
   return { type: 'message', role: 'user', content: [{ type: 'input_text', text: text }].concat(attachments) };
 }
 
+function textOnlyJsonLength(value) {
+  return JSON.stringify(value, function (key, val) {
+    if (typeof val === 'string' && val.length > 256
+      && (key === 'image_url' || key === 'file_data' || key === 'video_url' || key === 'data')) {
+      return '';
+    }
+    return val;
+  }).length;
+}
+
 /**
  * Fold a complete Responses input prefix, leaving a tool-pair-safe recent tail.
  * The latest compaction and latest system/developer message are hard barriers.
@@ -306,6 +318,14 @@ export function foldResponsesInput(input, rawOptions) {
   var folded = input.slice(start, cut);
   if (countModelTurns(folded) === 0) return null;
   var replacement = checkpoint(folded);
+  if (options.maxFoldExpandedBytes > 0) {
+    var foldedLen = textOnlyJsonLength(folded);
+    var replacementLen = textOnlyJsonLength(replacement);
+    if (replacementLen > foldedLen) {
+      var projectedLen = textOnlyJsonLength(input.slice(0, start)) + replacementLen + textOnlyJsonLength(input.slice(cut));
+      if (projectedLen > options.maxFoldExpandedBytes) return null;
+    }
+  }
   return {
     input: input.slice(0, start).concat([replacement], input.slice(cut)),
     beforeTurns: before,
