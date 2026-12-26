@@ -510,6 +510,7 @@ test('runtime.json dynamically toggles redacted key-name diagnostics and retryOn
     assert.deepEqual(row.outHeaderLeakNames, ['x-custom-leak'])
     assert.deepEqual(row.bodyLeakPaths, ['extra_meta.hidden'])
     assert.equal(row.origIdInInputText, true)
+    assert.deepEqual(row.messageNonTextBlockShapes, [])
     assert.equal(row.limitKind, 'session_100')
     assert.equal((await stat(diagFile)).mode & 0o777, 0o600)
   } finally { await f.dispose() }

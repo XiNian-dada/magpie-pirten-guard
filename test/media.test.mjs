@@ -359,3 +359,41 @@ test('cache mode persists inline audio, video, and files with strict allowlists 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('cache mode handles alternate inline media shapes (file_url, audio_url, source, image_url object) safely', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pirten-media-alt-'))
+  try {
+    const mp3Bytes = Buffer.from('ID3fake-mp3-payload-alt')
+    const converter = createMediaConverter({ mode: 'cache', mediaCacheDir: dir })
+    const body = deepFreeze({
+      input: [{
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_file', filename: 'track.mp3', file_url: `data:audio/mpeg;base64,${mp3Bytes.toString('base64')}` },
+          { type: 'input_file', filename: 'remote.mp3', file_url: 'https://example.invalid/remote.mp3' },
+          { type: 'input_file', file_data: mp3Bytes.toString('base64'), mime_type: 'audio/mpeg' },
+          { type: 'input_audio', audio_url: `data:audio/mpeg;base64,${mp3Bytes.toString('base64')}` },
+          { type: 'input_audio', source: { type: 'base64', media_type: 'audio/mpeg', data: mp3Bytes.toString('base64') } },
+          { type: 'input_image', image_url: { url: TINY_PNG_URL } },
+          { type: 'input_file', filename: 'bad.svg', file_url: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+        ],
+      }],
+    })
+    const res = await converter.convertBody(body)
+    assert.equal(res.changed, true)
+    assert.equal(res.converted, 5)
+    assert.equal(res.skipped, 1)
+    assert.equal(res.failed, 1)
+    const c = res.body.input[0].content
+    assert.match(c[0].text, /\.mp3/)
+    assert.deepEqual(c[1], body.input[0].content[1], 'remote file_url must stay skipped')
+    assert.match(c[2].text, /\.mp3/)
+    assert.match(c[3].text, /\.mp3/)
+    assert.match(c[4].text, /\.mp3/)
+    assert.match(c[5].text, /\.png/)
+    assert.deepEqual(c[6], body.input[0].content[6], 'disallowed SVG data URL must fail closed')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
