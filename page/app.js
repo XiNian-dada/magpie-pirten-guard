@@ -1,7 +1,14 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const Form = globalThis.PirtenOptionsForm;
+  const SAVE_COOLDOWN_MS = 1100;
   let visible = true;
   let timer = null;
+  let loadedOptions = null;
+  let optionsBridgeReady = false;
+  let savingOptions = false;
+  let dirtyOptions = false;
+  let lastSaveAt = 0;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -147,11 +154,19 @@
     $('cfgMeta').textContent = data.relayReused ? '已复用现有中继进程' : '由 Magpie 插件宿主托管';
     const grid = $('cfgGrid');
     grid.textContent = '';
+    const redactSummary = loadedOptions
+      ? `secrets=${loadedOptions.redactSecrets !== false} · 词条 ${Array.isArray(loadedOptions.redactTerms) ? loadedOptions.redactTerms.length : 0} · 正则 ${Array.isArray(loadedOptions.redactPatterns) ? loadedOptions.redactPatterns.length : 0}`
+      : '通过下方本机选项桥接查看';
+    const providerLabel = loadedOptions && Array.isArray(loadedOptions.providerIds) && loadedOptions.providerIds.length
+      ? loadedOptions.providerIds.join(', ')
+      : 'pirten, pirten-2';
     const pairs = [
       ['上游地址', cfg.upstreamLabel || '—'],
       ['监听地址', `http://127.0.0.1:${relay.port || cfg.port || 18886}/v1`],
       ['当前 pirten 地址', routing.endpointLabel || '—'],
+      ['生效供应商', providerLabel],
       ['图片预处理模式', cfg.visionMode || 'cache'],
+      ['出站脱敏', redactSummary],
       ['stripContinuationFields', String(Boolean(cfg.stripContinuationFields))],
       ['rotatePromptCacheKey', String(Boolean(cfg.rotatePromptCacheKey))],
     ];
@@ -160,6 +175,120 @@
       item.appendChild(el('span', 'kv-k', k));
       item.appendChild(el('span', 'mono', v));
       grid.appendChild(item);
+    }
+  }
+
+  function setFormMsg(text, kind) {
+    const node = $('cfgFormMsg');
+    if (!node) return;
+    node.textContent = text || '';
+    node.className = kind ? `form-msg ${kind}` : 'form-msg';
+  }
+
+  function updateEditorButtons() {
+    const saveBtn = $('cfgSaveBtn');
+    const reloadBtn = $('cfgReloadBtn');
+    if (saveBtn) saveBtn.disabled = !optionsBridgeReady || savingOptions;
+    if (reloadBtn) reloadBtn.disabled = !optionsBridgeReady || savingOptions;
+  }
+
+  function fillOptionsForm(opts) {
+    if (!Form) return;
+    const values = Form.formatFormValues(opts);
+    $('optEnabled').checked = values.enabled;
+    $('optRedactSecrets').checked = values.redactSecrets;
+    $('optStripCont').checked = values.stripContinuationFields;
+    $('optRotateCacheKey').checked = values.rotatePromptCacheKey;
+    $('optProviderIds').value = values.providerIdsText;
+    $('optTriggerTurns').value = values.triggerTurns;
+    $('optMaxRetainedTurns').value = values.maxRetainedTurns;
+    $('optRotateEvery').value = values.rotateEvery;
+    $('optVisionMode').value = values.visionMode;
+    $('optRedactTerms').value = values.redactTermsText;
+    $('optRedactPatterns').value = values.redactPatternsText;
+    dirtyOptions = false;
+  }
+
+  function readOptionsForm() {
+    return {
+      enabled: $('optEnabled').checked,
+      redactSecrets: $('optRedactSecrets').checked,
+      stripContinuationFields: $('optStripCont').checked,
+      rotatePromptCacheKey: $('optRotateCacheKey').checked,
+      providerIdsText: $('optProviderIds').value,
+      triggerTurns: $('optTriggerTurns').value,
+      maxRetainedTurns: $('optMaxRetainedTurns').value,
+      rotateEvery: $('optRotateEvery').value,
+      visionMode: $('optVisionMode').value,
+      redactTermsText: $('optRedactTerms').value,
+      redactPatternsText: $('optRedactPatterns').value,
+    };
+  }
+
+  async function loadPluginOptions(showFeedback = false) {
+    const getter = globalThis.magpie?.options?.get;
+    const setter = globalThis.magpie?.options?.set;
+    if (typeof getter !== 'function' || typeof setter !== 'function') {
+      optionsBridgeReady = false;
+      $('cfgEditorStatus').textContent = '当前环境未接入 Magpie 配置桥接（只读）';
+      setFormMsg('请在 Magpie 窗口侧边页打开以直接修改配置。', 'warn');
+      updateEditorButtons();
+      return;
+    }
+    optionsBridgeReady = true;
+    try {
+      const opts = await getter();
+      loadedOptions = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+      fillOptionsForm(loadedOptions);
+      $('cfgEditorStatus').textContent = '已读取本机选项';
+      if (showFeedback) setFormMsg('已重新读取最新配置。', 'ok');
+      if (globalThis.__PIRTEN_CONT_DATA__?.service === 'magpie-pirten-continuation') {
+        render(globalThis.__PIRTEN_CONT_DATA__);
+      }
+    } catch (err) {
+      $('cfgEditorStatus').textContent = '读取失败';
+      setFormMsg(`读取插件选项失败：${err?.message || err}`, 'err');
+    }
+    updateEditorButtons();
+  }
+
+  async function savePluginOptions(event) {
+    event.preventDefault();
+    if (!optionsBridgeReady || savingOptions || !Form) return;
+    const setter = globalThis.magpie?.options?.set;
+    if (typeof setter !== 'function') return;
+    const validation = Form.parseAndValidateForm(readOptionsForm());
+    if (!validation.ok) {
+      setFormMsg(validation.error, 'err');
+      return;
+    }
+    const elapsed = Date.now() - lastSaveAt;
+    if (elapsed < SAVE_COOLDOWN_MS) {
+      setFormMsg(`保存过快，请 ${((SAVE_COOLDOWN_MS - elapsed) / 1000).toFixed(1)}s 后重试。`, 'warn');
+      return;
+    }
+    savingOptions = true;
+    updateEditorButtons();
+    $('cfgEditorStatus').textContent = '保存中…';
+    setFormMsg('正在写入本机插件选项…', '');
+    try {
+      const merged = Form.mergeOptions(loadedOptions, validation.patch);
+      lastSaveAt = Date.now();
+      const saved = await setter(merged);
+      loadedOptions = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : merged;
+      fillOptionsForm(loadedOptions);
+      $('cfgEditorStatus').textContent = `已保存（${fmtTime(new Date().toISOString())}）`;
+      setFormMsg('配置已保存；如变更了中继/脱敏设置，Magpie 可能会短暂重载托管中继。', 'ok');
+      if (globalThis.__PIRTEN_CONT_DATA__?.service === 'magpie-pirten-continuation') {
+        render(globalThis.__PIRTEN_CONT_DATA__);
+      }
+      setTimeout(refresh, 1500);
+    } catch (err) {
+      $('cfgEditorStatus').textContent = '保存失败';
+      setFormMsg(`保存失败：${err?.message || err}`, 'err');
+    } finally {
+      savingOptions = false;
+      updateEditorButtons();
     }
   }
 
@@ -188,6 +317,18 @@
   }
 
   $('refreshBtn').addEventListener('click', refresh);
+  $('cfgForm').addEventListener('submit', savePluginOptions);
+  $('cfgReloadBtn').addEventListener('click', () => loadPluginOptions(true));
+  $('cfgForm').addEventListener('input', () => {
+    if (!optionsBridgeReady || dirtyOptions) return;
+    dirtyOptions = true;
+    $('cfgEditorStatus').textContent = '有未保存修改';
+  });
+  $('cfgForm').addEventListener('change', () => {
+    if (!optionsBridgeReady || dirtyOptions) return;
+    dirtyOptions = true;
+    $('cfgEditorStatus').textContent = '有未保存修改';
+  });
 
   const boot = async () => {
     if (globalThis.__PIRTEN_CONT_DATA__?.service === 'magpie-pirten-continuation') {
@@ -204,6 +345,7 @@
         });
       }
     }
+    await loadPluginOptions(false);
     if (timer) clearInterval(timer);
     timer = setInterval(() => {
       if (visible) refresh();

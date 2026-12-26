@@ -29,6 +29,7 @@
 - [service.mjs](service.mjs) + [lib/status-snapshot.mjs](lib/status-snapshot.mjs) + [page/](page/)（Magpie 插件宿主托管中继与监控页）：
   - 由 Magpie 的 Bun 插件宿主加载 `service.mjs`，启动前先探测 `http://127.0.0.1:18886/health`（命中则复用，避免终端 `magpie plugin list` 等临时宿主冲突）。
   - 监控页通过定期原子写入的 `page/data.js` 展示状态（兼容 `connect-src 'none'` 沙箱，不发起 `fetch`），仅展示脱敏计数、SHA-256 前 8 位、图片缓存用量与耗时，不含正文、密钥、别名 UUID 或原会话 ID。
+  - 侧边页「插件配置（本机保存）」通过 `_magpie/bridge.js` 的 `magpie.options.get()` / `magpie.options.set()` 直接读写本机插件选项（带输入校验、合并保留未知字段、手动保存与 `1.1s` 冷却防抖，不把私有 `redactTerms` / `redactPatterns` 写入 `page/data.js` 或仓库）。
 - [lib/relay.mjs](lib/relay.mjs) + [bin/pirten-relay.mjs](bin/pirten-relay.mjs)（亦可独立运行 Node.js >= 22 进程）：
   - Magpie 中间件无法监听端口或发起网络请求，因此伪会话轮换与图片预处理运行在独立中继中。
   - 仅绑定 `127.0.0.1`，仅开放 `POST /v1/responses` 与 `GET /health`（仅返回脱敏计数，无正文、凭据或原始会话 ID），并带并发上限（默认 32）。

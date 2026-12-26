@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <script src="_magpie/bridge.js"></script>
 <script src="data.js"></script>
+<script src="options-form.js"></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -108,6 +109,67 @@
       <span class="meta" id="cfgMeta">—</span>
     </div>
     <div class="kv-grid" id="cfgGrid"></div>
+  </section>
+
+  <section class="card" id="cfgEditorCard">
+    <div class="card-head">
+      <h2>插件配置（本机保存）</h2>
+      <span class="meta" id="cfgEditorStatus">正在读取本机插件选项…</span>
+    </div>
+    <p class="form-note">通过 Magpie 桥接接口读写本机插件选项（不写入仓库或 <code>data.js</code>）；仅在点击「保存配置」时提交，保存可能触发托管中继短暂热重载。</p>
+    <form id="cfgForm" class="cfg-form" novalidate>
+      <div class="check-grid">
+        <label class="check-item"><input type="checkbox" id="optEnabled"><span>启用接续与脱敏（enabled）</span></label>
+        <label class="check-item"><input type="checkbox" id="optRedactSecrets"><span>内置密钥脱敏（redactSecrets）</span></label>
+        <label class="check-item"><input type="checkbox" id="optStripCont"><span>未折叠也移除续接字段（stripContinuationFields）</span></label>
+        <label class="check-item"><input type="checkbox" id="optRotateCacheKey"><span>折叠时轮换缓存键（rotatePromptCacheKey）</span></label>
+      </div>
+
+      <div class="field-grid">
+        <label class="field">
+          <span>生效供应商 ID（逗号分隔）</span>
+          <input type="text" id="optProviderIds" class="input mono" placeholder="pirten, pirten-2" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>折叠触发阈值（2–99）</span>
+          <input type="number" id="optTriggerTurns" class="input mono" min="2" max="99" step="1">
+        </label>
+        <label class="field">
+          <span>折叠后保留段数（1–98）</span>
+          <input type="number" id="optMaxRetainedTurns" class="input mono" min="1" max="98" step="1">
+        </label>
+        <label class="field">
+          <span>中继轮换阈值（1–99）</span>
+          <input type="number" id="optRotateEvery" class="input mono" min="1" max="99" step="1">
+        </label>
+        <label class="field">
+          <span>图片预处理策略（visionMode）</span>
+          <select id="optVisionMode" class="input mono">
+            <option value="cache">cache（本地缓存路径）</option>
+            <option value="off">off（关闭）</option>
+            <option value="ocr">ocr（本地 OCR）</option>
+            <option value="magpie">magpie（全局视觉模型）</option>
+            <option value="auto">auto（视觉优先回退 OCR）</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="field">
+        <span>自定义敏感词条 redactTerms（每行一项，不区分大小写字面量，替换为 [REDACTED_TERM]）</span>
+        <textarea id="optRedactTerms" class="textarea mono" rows="3" placeholder="git.example.com" spellcheck="false"></textarea>
+      </label>
+
+      <label class="field">
+        <span>自定义正则 redactPatterns（JSON 数组，支持字符串或 { pattern, flags, replacement }）</span>
+        <textarea id="optRedactPatterns" class="textarea mono" rows="4" placeholder="[]" spellcheck="false"></textarea>
+      </label>
+
+      <div class="form-actions">
+        <button type="submit" class="btn primary" id="cfgSaveBtn" disabled>保存配置</button>
+        <button type="button" class="btn" id="cfgReloadBtn" disabled>重新读取</button>
+        <span class="form-msg" id="cfgFormMsg" role="status" aria-live="polite"></span>
+      </div>
+    </form>
   </section>
 </main>
 </body>
