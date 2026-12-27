@@ -450,6 +450,7 @@ test('expanded secret rules mask summary_text, headers, cookies, db urls, and en
       'API_KEY="abcd1234efgh5678ijkl"',
       'token=0123456789abcdef0123456789abcdef',
       'postgres://admin:supersecret@db.example.com:5432/app',
+      'redis://:redispass12@127.0.0.1:6379/0',
       'whsec_' + 'w'.repeat(24),
       'ya29.' + 'g'.repeat(30),
       'pypi-AgEI' + 'p'.repeat(24),
@@ -473,6 +474,7 @@ test('expanded secret rules mask summary_text, headers, cookies, db urls, and en
   assert.equal(outText.includes('abcd1234efgh5678ijkl'), false)
   assert.equal(outText.includes('0123456789abcdef'), false)
   assert.equal(outText.includes('supersecret'), false)
+  assert.equal(outText.includes('redispass12'), false)
   assert.equal(outText.includes('w'.repeat(24)), false)
   assert.equal(outText.includes('g'.repeat(30)), false)
   assert.equal(outText.includes('p'.repeat(24)), false)

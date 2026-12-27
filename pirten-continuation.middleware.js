@@ -55,7 +55,7 @@ var SECRET_RULES = [
   { regex: /(^|[^A-Za-z0-9_])(xox[baprs]-[A-Za-z0-9-]{10,})/g, replacement: '$1[REDACTED_TOKEN]' },
   { regex: /(^|[^A-Za-z0-9_])(\d{8,10}:[A-Za-z0-9_-]{35})(?=$|[^A-Za-z0-9_-])/g, replacement: '$1[REDACTED_TOKEN]' },
   { regex: /(https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_\/-]{16,})/g, replacement: '[REDACTED_WEBHOOK]' },
-  { regex: /(\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|redis|amqps?|amqp|https?):\/\/[^\s:@\/?#"'<>]{1,64}:)([^\s@\/?#"'<>\[\]]{4,128})(@)/gi, replacement: '$1[REDACTED_PASSWORD]$3' },
+  { regex: /(\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|redis|amqps?|amqp|https?):\/\/[^\s:@\/?#"'<>]{0,64}:)([^\s@\/?#"'<>\[\]]{2,128})(@)/gi, replacement: '$1[REDACTED_PASSWORD]$3' },
   { regex: /(\bBearer\s+)([A-Za-z0-9._~+\/=-]{8,})/gi, replacement: '$1[REDACTED_TOKEN]' },
   { regex: /(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)([A-Za-z0-9+\/_-]{8,}={0,2})/gi, replacement: '$1[REDACTED_TOKEN]' },
   { regex: /((?:^|[\r\n"'])\s*(?:Set-Cookie|Cookie)\s*:\s*)(?!\s*\[REDACTED_COOKIE\])([^\r\n"']{4,})/gi, replacement: '$1[REDACTED_COOKIE]' },
