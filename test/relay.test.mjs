@@ -626,8 +626,7 @@ test('reactive archive handoff recovers from 400 session_100 by dropping archive
   } finally { await f.dispose() }
 })
 
-test('wrapup mode injects one wrap-up prompt, then rolls into a clean session with the model-written doc', async () => {
-  const { writeFile } = await import('node:fs/promises')
+test('wrapup mode injects inline ```handoff prompt and rolls into a clean session with preserved mid-conversation developer constraint', async () => {
   const seen = []
   const f = await fixture((req, res) => {
     let raw = ''
@@ -645,36 +644,173 @@ test('wrapup mode injects one wrap-up prompt, then rolls into a clean session wi
       headers: { authorization: 'Bearer test', 'x-session-id': 'wrapup-sid', 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'm', input }),
     })
-    const h1 = [mk('system', 'sys'), mk('user', 'scan 147 sites')]
+    const h1 = [mk('system', 'sys'), mk('user', 'scan 147 sites'), mk('developer', 'keep-this-mid-constraint')]
     assert.equal((await post(h1)).status, 200)
-    // Turn 2: count is 1 (>= handoffWrapUpAt), so relay injects wrap-up instruction while keeping same alias.
+    // Turn 2: count is 1 (>= handoffWrapUpAt), so relay injects inline wrap-up instruction while keeping same alias.
     const h2 = [...h1, mk('assistant', 'scanned 120 sites'), mk('user', 'continue')]
     assert.equal((await post(h2)).status, 200)
     assert.equal(seen[0].sid, seen[1].sid)
     const injectedText = seen[1].body.input.at(-1).content[0].text
     assert.match(injectedText, /自动交接提醒/)
-    const docMatch = injectedText.match(/写入：(\/[^\n]+)/)
-    assert.ok(docMatch)
-    const docPath = docMatch[1]
-    // Simulate the model writing the handoff document before the next request.
-    await writeFile(docPath, '# 交接文档\n已完成 120/147 站，下一步扫描剩余 27 站。')
+    assert.match(injectedText, /```handoff/)
+    assert.equal(injectedText.includes('写入：/'), false, 'wrapup must not ask sandboxed Codex to write outside its workspace')
     const h3 = [
       ...h2,
-      { type: 'custom_tool_call', call_id: 'w1', name: 'write_file', input: docPath },
-      { type: 'custom_tool_call_output', call_id: 'w1', output: 'ok' },
+      mk('assistant', '```handoff\n# 交接文档\n已完成 120/147 站，下一步扫描剩余 27 站。\n```'),
+      mk('user', 'resume'),
     ]
     assert.equal((await post(h3)).status, 200)
-    assert.notEqual(seen[2].sid, seen[1].sid, 'rollover must switch to a fresh alias once doc is ready')
-    assert.equal(seen[2].body.input.length, 2, 'clean new session should contain only system + handoff message')
-    assert.match(seen[2].body.input[1].content[0].text, /<pirten-handoff-doc>/)
-    assert.match(seen[2].body.input[1].content[0].text, /已完成 120\/147 站/)
+    assert.notEqual(seen[2].sid, seen[1].sid, 'rollover must switch to a fresh alias once inline doc is ready')
+    assert.equal(seen[2].body.input.length, 4, 'clean new session should contain system + mid developer + handoff doc + resume prompt')
+    assert.equal(seen[2].body.input[1].content[0].text, 'keep-this-mid-constraint')
+    assert.match(seen[2].body.input[2].content[0].text, /<pirten-handoff-doc>/)
+    assert.match(seen[2].body.input[2].content[0].text, /已完成 120\/147 站/)
+    assert.equal(seen[2].body.input[3].content[0].text, 'resume')
     assert.equal(f.relay.status.handoffWrapUps, 1)
     assert.equal(f.relay.status.handoffs, 1)
-    // Turn 4: follow-up turn keeps exact same handoff prefix and new alias.
+    // Turn 4: follow-up turn keeps exact same preserved prefix, handoff doc, and new alias.
     const h4 = [...h3, mk('assistant', 'finished 27 remaining sites')]
     assert.equal((await post(h4)).status, 200)
     assert.equal(seen[3].sid, seen[2].sid)
     assert.deepEqual(seen[3].body.input[1], seen[2].body.input[1])
+    assert.deepEqual(seen[3].body.input[2], seen[2].body.input[2])
+  } finally { await f.dispose() }
+})
+
+test('invalid_history_ref 400 is recorded in diag without retrying and captures redacted handoff state', async () => {
+  const { writeFile } = await import('node:fs/promises')
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      const body = JSON.parse(raw)
+      if (body.input.some(it => JSON.stringify(it).includes('trigger-invalid-ref'))) {
+        response(res, 400, { error: { message: 'Pirten: 历史上下文引用无效' } })
+      } else {
+        response(res, 200, { ok: true })
+      }
+    })
+  }, { handoffMode: 'archive', handoffEvery: 2, handoffKeepTurns: 0 })
+  try {
+    const diagFile = join(f.dir, 'diag-invalid.jsonl')
+    const runtimeFile = join(f.dir, 'runtime.json')
+    await writeFile(runtimeFile, JSON.stringify({
+      handoffMode: 'archive',
+      handoffEvery: 2,
+      handoffKeepTurns: 0,
+      diagEnabled: true,
+      diagFile,
+      diagOnlyLimitErrors: true,
+      diagMaxEntries: 5,
+    }))
+    const mk = (role, text, extra = {}) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }], ...extra })
+    const post = (input) => fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'invalid-ref-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    assert.equal((await post([mk('system', 's'), mk('user', 'u1'), mk('assistant', 'a1')])).status, 200)
+    assert.equal((await post([mk('system', 's'), mk('user', 'u1'), mk('assistant', 'a1'), mk('user', 'u2')])).status, 200)
+    // h3 triggers handoff at count=2 -> rotates cleanly (200 OK).
+    const h3 = [mk('system', 's'), mk('user', 'u1'), mk('assistant', 'a1'), mk('user', 'u2'), mk('assistant', 'a2'), mk('user', 'u3')]
+    assert.equal((await post(h3)).status, 200)
+    // h4 is the post-handoff turn carrying a reasoning id and hitting 400 历史上下文引用无效.
+    const h4 = [
+      ...h3,
+      { type: 'reasoning', id: 'rs_secret123456', encrypted_content: 'enc', summary: [] },
+      mk('user', 'trigger-invalid-ref'),
+    ]
+    const r4 = await post(h4)
+    assert.equal(r4.status, 400)
+    assert.equal(f.relay.status.retries, 0, 'invalid_history_ref must not auto-retry')
+    assert.equal(f.relay.status.diagCount, 1)
+    const diagRaw = await readFile(diagFile, 'utf8')
+    assert.equal(diagRaw.includes('rs_secret123456'), false, 'diag must never record full item IDs')
+    assert.equal(diagRaw.includes('trigger-invalid-ref'), false, 'diag must never record prompt text')
+    const diagRow = JSON.parse(diagRaw.trim())
+    assert.equal(diagRow.diagErrorKind, 'invalid_history_ref')
+    assert.equal(diagRow.handoffActive, true)
+    assert.equal(diagRow.inputHasHandoffMsg, true)
+    assert.equal(diagRow.inputItemIdPrefixes.rs_s, 1)
+    const health = await (await fetch(f.base + '/health')).json()
+    assert.equal(health.recentEvents[0].category, 'invalid_history_ref')
+  } finally { await f.dispose() }
+})
+
+test('nearByteCap cooldown skips redundant re-archives when handoff cannot shrink below threshold', async () => {
+  const f = await fixture((req, res) => {
+    req.resume()
+    req.on('end', () => response(res, 200, { ok: true }))
+  }, { handoffMode: 'archive', handoffEvery: 90, handoffKeepTurns: 2, handoffMaxBytes: 4000 })
+  try {
+    const mk = (role, text) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] })
+    const post = (input) => fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'bytecap-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    const bigTail = 'T'.repeat(6000)
+    const h1 = [
+      mk('system', 'sys'),
+      mk('user', 'old-1 ' + 'A'.repeat(3000)),
+      mk('assistant', 'rep-1 ' + 'B'.repeat(3000)),
+      mk('user', 'recent-1'),
+      mk('assistant', 'recent-rep-1'),
+      mk('user', 'recent-2 ' + bigTail),
+      mk('assistant', 'recent-rep-2'),
+    ]
+    assert.equal((await post(h1)).status, 200)
+    assert.equal(f.relay.status.handoffs, 1)
+    // Follow-up turns with small growth still exceed 4000 B due to kept tail; cooldown must block rewriting every turn.
+    const h2 = [...h1, mk('user', 'tiny-follow-up-2'), mk('assistant', 'tiny-rep-2')]
+    const h3 = [...h2, mk('user', 'tiny-follow-up-3'), mk('assistant', 'tiny-rep-3')]
+    assert.equal((await post(h2)).status, 200)
+    assert.equal((await post(h3)).status, 200)
+    assert.equal(f.relay.status.handoffs, 1, 'byteCap cooldown must prevent rewriting archives on every turn')
+  } finally { await f.dispose() }
+})
+
+test('reactive 400 session_100 retry extracts inline ```handoff fence when present', async () => {
+  const seen = []
+  let failOnce = true
+  const f = await fixture((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      const body = JSON.parse(raw)
+      seen.push({ sid: req.headers['x-session-id'], body })
+      if (seen.length === 3 && failOnce) {
+        failOnce = false
+        response(res, 400, { error: { message: 'Pirten: 当前会话已达 100 轮上限，请新开会话继续' } })
+      } else {
+        response(res, 200, { ok: true })
+      }
+    })
+  }, { handoffMode: 'wrapup', handoffWrapUpAt: 1, handoffEvery: 10 })
+  try {
+    const mk = (role, text) => ({ type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] })
+    const post = (input) => fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-session-id': 'wrapup-reactive-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input }),
+    })
+    const h1 = [mk('system', 'sys'), mk('user', 'start')]
+    assert.equal((await post(h1)).status, 200)
+    const h2 = [...h1, mk('assistant', 'working'), mk('user', 'next')]
+    assert.equal((await post(h2)).status, 200)
+    assert.equal(seen[1].sid, seen[0].sid)
+    const h3 = [
+      ...h2,
+      mk('assistant', '```handoff\n# Reactive Doc\nResume step 4\n```'),
+      mk('user', 'continue'),
+    ]
+    assert.equal((await post(h3)).status, 200)
+    assert.equal(f.relay.status.retries, 1)
+    assert.match(seen[3].body.input[1].content[0].text, /<pirten-handoff-doc>/)
+    assert.match(seen[3].body.input[1].content[0].text, /Resume step 4/)
+    assert.equal(seen[3].body.input[2].content[0].text, 'continue')
   } finally { await f.dispose() }
 })
 

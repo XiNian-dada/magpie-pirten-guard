@@ -94,3 +94,60 @@ test('extractInlineHandoffFence reads the latest fenced handoff block and keepTu
   assert.ok(cut)
   assert.equal(cut.cut, toolTail.length)
 })
+
+test('mid-conversation developer messages do not trap earlier turns and oversized ones are skipped from preservedProtected', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pirten-archive-dev-'))
+  try {
+    const hugeDev = 'D'.repeat(40 * 1024)
+    const input = [
+      msg('system', 'sys-leading'),
+      msg('user', 'old-user-1 ' + 'X'.repeat(5000)),
+      msg('assistant', 'old-reply-1 ' + 'Y'.repeat(5000)),
+      msg('developer', 'mid-constraint-keep'),
+      msg('developer', hugeDev),
+      msg('user', 'old-user-2'),
+      msg('assistant', 'old-reply-2'),
+      msg('user', 'fresh-ask'),
+    ]
+    const cut = computeSafeHandoffCut(input, 0)
+    assert.ok(cut)
+    assert.equal(cut.start, 1, 'only leading contiguous system/developer items belong to start')
+    assert.equal(cut.cut, 7)
+    assert.equal(cut.preservedProtected.length, 1)
+    assert.equal(cut.preservedProtected[0].content[0].text, 'mid-constraint-keep')
+
+    const handoff = createArchiveHandoff(input, { archiveDir: dir, keepTurns: 0, generation: 1 })
+    assert.ok(handoff)
+    assert.equal(handoff.input[0].content[0].text, 'sys-leading')
+    assert.equal(handoff.input[1].content[0].text, 'mid-constraint-keep')
+    assert.match(handoff.input[2].content[0].text, /自动本地存档交接 #1/)
+    assert.equal(handoff.input[3].content[0].text, 'fresh-ask')
+    assert.equal(JSON.stringify(handoff.input).includes('X'.repeat(1000)), false, 'long archived user turn must not stay raw in input')
+    assert.equal(JSON.stringify(handoff.input).includes('old-reply-1'), false, 'earlier assistant turn must be archived out')
+    assert.equal(JSON.stringify(handoff.input).includes(hugeDev), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('createArchiveHandoff skips disk write when minSavingsRatio is not met', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pirten-archive-skip-'))
+  try {
+    const bigTail = 'Z'.repeat(50000)
+    const input = [
+      msg('system', 'sys'),
+      msg('user', 'tiny-old'),
+      msg('assistant', 'tiny-reply'),
+      msg('user', bigTail),
+    ]
+    const skipped = createArchiveHandoff(input, {
+      archiveDir: dir,
+      keepTurns: 2,
+      minSavingsRatio: 0.1,
+    })
+    assert.equal(skipped, null)
+    assert.equal((await readdir(dir)).length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
