@@ -422,3 +422,18 @@ test('maxFoldExpandedBytes skips lossless JSON wrapping when expansion crosses t
   const underCap = run({ input }, { options: { maxFoldExpandedBytes: 10 * 1024 * 1024 } })
   assert.ok(underCap, 'requests below maxFoldExpandedBytes still fold normally')
 })
+
+test('foldEnabled: false skips history folding and continuation stripping while keeping secret/term redaction active', () => {
+  const fakeKey = 'sk-proj-' + 'Z'.repeat(24)
+  const input = history(95)
+  input[0] = message('user', `key ${fakeKey} and git.example.com`)
+  const result = run({ input, previous_response_id: 'resp_keep_me' }, {
+    options: { foldEnabled: false, stripContinuationFields: false, redactTerms: ['git.example.com'] },
+  })
+  assert.ok(result, 'redaction must still run when foldEnabled is false')
+  assert.equal(result.previous_response_id, 'resp_keep_me', 'must not strip continuation ids when foldEnabled and stripContinuationFields are false')
+  assert.equal(result.input.length, input.length, 'must not fold input when foldEnabled is false')
+  assert.equal(result.input[0].content[0].text, 'key [REDACTED_KEY] and [REDACTED_TERM]')
+  const clean = run({ input: history(95) }, { options: { foldEnabled: false, stripContinuationFields: false } })
+  assert.equal(clean, undefined, 'clean long history stays untouched when foldEnabled is false')
+})

@@ -110,6 +110,7 @@ export function normalizeConfig(raw) {
   var maxFoldExpandedBytes = integer(source.maxFoldExpandedBytes, 1400000, 0, 67108864);
   return {
     enabled: source.enabled !== false,
+    foldEnabled: source.foldEnabled !== false,
     providerIds: providerIds.length > 0 ? providerIds : DEFAULT_PROVIDER_IDS.slice(),
     triggerTurns: trigger,
     maxRetainedTurns: retained,
@@ -519,7 +520,7 @@ export function onProvider(body, ctx) {
     if (!object(body) || !Array.isArray(body.input)) return undefined;
     var redacted = redactBody(body, options);
     var workingBody = redacted.body;
-    var folded = foldResponsesInput(workingBody.input, options);
+    var folded = options.foldEnabled ? foldResponsesInput(workingBody.input, options) : null;
     if (!folded) {
       var stripIds = options.stripContinuationFields && (own(workingBody, 'previous_response_id') || own(workingBody, 'conversation'));
       if (!redacted.changed && !stripIds) return undefined;

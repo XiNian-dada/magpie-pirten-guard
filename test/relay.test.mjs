@@ -814,6 +814,27 @@ test('reactive 400 session_100 retry extracts inline ```handoff fence when prese
   } finally { await f.dispose() }
 })
 
+test('rotateEvery: 0 disables automatic alias rotation while keeping request counts', async () => {
+  const seen = []
+  const f = await fixture((req, res) => {
+    seen.push(req.headers['x-session-id'])
+    req.resume()
+    req.on('end', () => response(res, 200, { ok: true }))
+  }, { rotateEvery: 0 })
+  try {
+    for (let i = 0; i < 4; i++) {
+      const r = await fetch(f.base + '/v1/responses', {
+        method: 'POST',
+        headers: { authorization: 'Bearer test', 'x-session-id': 'no-rotate-sid', 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'm', input: [] }),
+      })
+      assert.equal(r.status, 200)
+    }
+    assert.equal(new Set(seen).size, 1, 'rotateEvery: 0 must keep the same alias across turns')
+    assert.equal(f.relay.status.rotations, 0)
+  } finally { await f.dispose() }
+})
+
 test('wrapup mode also accepts a fenced ```handoff reply from read-only sessions', async () => {
   const seen = []
   const f = await fixture((req, res) => {
