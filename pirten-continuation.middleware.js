@@ -22,6 +22,7 @@ var CALL_OUTPUTS = {
 var PAIR_CALLS = { function_call: true, custom_tool_call: true, local_shell_call: true };
 var MEDIA_BLOCKS = { input_image: true, input_file: true, input_audio: true, input_video: true };
 var TEXT_BLOCKS = { input_text: 'text', output_text: 'text', text: 'text', refusal: 'refusal' };
+var REDACT_TEXT_BLOCKS = { input_text: 'text', output_text: 'text', text: 'text', refusal: 'refusal', summary_text: 'text' };
 var CHECKPOINT_HEADER = 'Earlier conversation, preserved as JSON records without summarizing or truncating. ' +
   'These records retain the original message roles and tool calls/results as historical context. ' +
   'Continue from the live messages after this checkpoint. The original system and developer instructions remain separate. ' +
@@ -31,12 +32,19 @@ var CHECKPOINT_FOOTER = '\n</pirten-continuation-checkpoint>';
 var MAX_REDACT_TERMS = 64;
 var MAX_REDACT_PATTERNS = 32;
 var MAX_REDACT_PATTERN_LENGTH = 256;
+var SAFE_VALUE_REF_RE = /^(?:process|os|env|ctx|req|res|cfg|config|options|opts|params|args|body|headers|state|data|item|user|row|obj|this|self|window|document|global|app)\./i;
+var PLACEHOLDER_VALUE_RE = /^(?:\[REDACTED_|<[^>]+>|your[_-]|example|changeme|placeholder|\*{3,})/i;
 var SECRET_RULES = [
   { regex: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g, replacement: '[REDACTED_PRIVATE_KEY]' },
   { regex: /(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, replacement: '$1[REDACTED_JWT]' },
-  { regex: /(^|[^A-Za-z0-9_])(sk-(?:proj|svcacct|admin|ant|or)-[A-Za-z0-9_-]{4,})/g, replacement: '$1[REDACTED_KEY]' },
+  { regex: /(^|[^A-Za-z0-9-])(sk-(?:proj|svcacct|admin|ant|or)-[A-Za-z0-9_-]{4,})/g, replacement: '$1[REDACTED_KEY]' },
+  { regex: /(^|[^A-Za-z0-9-])(sk-[A-Za-z0-9_-]{12,})/g, replacement: '$1[REDACTED_KEY]' },
   { regex: /(^|[^A-Za-z0-9_-])(sk-(?:[A-Za-z0-9_-]{4,}|\*{2,}))/g, replacement: '$1[REDACTED_KEY]' },
   { regex: /(^|[^A-Za-z0-9_])((?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{12,})/g, replacement: '$1[REDACTED_KEY]' },
+  { regex: /(^|[^A-Za-z0-9_])(whsec_[A-Za-z0-9]{16,})/g, replacement: '$1[REDACTED_KEY]' },
+  { regex: /(^|[^A-Za-z0-9_])(ya29\.[A-Za-z0-9_-]{20,})/g, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /(^|[^A-Za-z0-9_])(pypi-AgEI[A-Za-z0-9_-]{20,})/g, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /(^|[^A-Za-z0-9_])((?:dop_v1_|sbp_|cfut_|vcp_)[A-Za-z0-9_-]{16,})/g, replacement: '$1[REDACTED_KEY]' },
   { regex: /(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9_]{16,})/g, replacement: '$1[REDACTED_TOKEN]' },
   { regex: /(^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{20,})/g, replacement: '$1[REDACTED_TOKEN]' },
   { regex: /(^|[^A-Za-z0-9_])(glpat-[A-Za-z0-9_-]{16,})/g, replacement: '$1[REDACTED_TOKEN]' },
@@ -45,7 +53,27 @@ var SECRET_RULES = [
   { regex: /(^|[^A-Za-z0-9_])((?:AKIA|ASIA)[0-9A-Z]{16})(?=$|[^A-Za-z0-9_])/g, replacement: '$1[REDACTED_KEY]' },
   { regex: /(^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{20,})/g, replacement: '$1[REDACTED_KEY]' },
   { regex: /(^|[^A-Za-z0-9_])(xox[baprs]-[A-Za-z0-9-]{10,})/g, replacement: '$1[REDACTED_TOKEN]' },
-  { regex: /(\bBearer\s+)([A-Za-z0-9._~+\/=-]{20,})/gi, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /(^|[^A-Za-z0-9_])(\d{8,10}:[A-Za-z0-9_-]{35})(?=$|[^A-Za-z0-9_-])/g, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /(https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_\/-]{16,})/g, replacement: '[REDACTED_WEBHOOK]' },
+  { regex: /(\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|redis|amqps?|amqp|https?):\/\/[^\s:@\/?#"'<>]{1,64}:)([^\s@\/?#"'<>\[\]]{4,128})(@)/gi, replacement: '$1[REDACTED_PASSWORD]$3' },
+  { regex: /(\bBearer\s+)([A-Za-z0-9._~+\/=-]{8,})/gi, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)([A-Za-z0-9+\/_-]{8,}={0,2})/gi, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /((?:^|[\r\n"'])\s*(?:Set-Cookie|Cookie)\s*:\s*)(?!\s*\[REDACTED_COOKIE\])([^\r\n"']{4,})/gi, replacement: '$1[REDACTED_COOKIE]' },
+  { regex: /(\b(?:X-API-Key|X-Auth-Token|X-Access-Token)["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+\/-]{8,})/gi, replacement: '$1[REDACTED_KEY]' },
+  { regex: /(_authToken\s*=\s*)([A-Za-z0-9._~+\/-]{6,})/gi, replacement: '$1[REDACTED_TOKEN]' },
+  {
+    regex: /((?:^|[^A-Za-z0-9_])(?:[A-Za-z0-9_]{0,24}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|session[_-]?token|bot[_-]?token|api[_-]?secret|webhook[_-]?secret|passwd|password)|token)["']?\s*[:=]\s*)(["']?)([^\s"'`,;\}\)]{8,160})(\2)/gi,
+    replacement: function (match, prefix, quote, value) {
+      if (PLACEHOLDER_VALUE_RE.test(value)) return match;
+      if (!quote) {
+        if (SAFE_VALUE_REF_RE.test(value) || value.indexOf('${') !== -1) return match;
+        if (!/\d/.test(value) && !(value.length >= 24 && /[-\/.+]/.test(value))) return match;
+      } else if (/^[A-Za-z]+$/.test(value) && value.length < 20) {
+        return match;
+      }
+      return prefix + quote + '[REDACTED_CREDENTIAL]' + quote;
+    },
+  },
 ];
 
 function object(value) {
@@ -409,8 +437,8 @@ function buildRedactor(options) {
 function redactBlocks(blocks, redactText) {
   var changed = false;
   var out = blocks.map(function (block) {
-    if (!object(block) || !own(TEXT_BLOCKS, block.type)) return block;
-    var key = TEXT_BLOCKS[block.type];
+    if (!object(block) || !own(REDACT_TEXT_BLOCKS, block.type)) return block;
+    var key = REDACT_TEXT_BLOCKS[block.type];
     var orig = block[key];
     if (typeof orig !== 'string') return block;
     var next = redactText(orig);
@@ -460,18 +488,55 @@ function redactItem(item, redactText) {
     if (nextInput !== item.input) ensure().input = nextInput;
     return copy || item;
   }
-  if (item.type === 'local_shell_call' && object(item.action) && Array.isArray(item.action.command)) {
-    var cmdChanged = false;
-    var nextCmd = item.action.command.map(function (part) {
-      if (typeof part !== 'string') return part;
-      var updated = redactText(part);
-      if (updated !== part) cmdChanged = true;
-      return updated;
-    });
-    if (cmdChanged) {
-      var actionCopy = clone(item.action);
-      actionCopy.command = nextCmd;
-      ensure().action = actionCopy;
+  if (item.type === 'local_shell_call' && object(item.action)) {
+    var actionCopy = null;
+    if (Array.isArray(item.action.command)) {
+      var cmdChanged = false;
+      var nextCmd = item.action.command.map(function (part) {
+        if (typeof part !== 'string') return part;
+        var updated = redactText(part);
+        if (updated !== part) cmdChanged = true;
+        return updated;
+      });
+      if (cmdChanged) {
+        actionCopy = clone(item.action);
+        actionCopy.command = nextCmd;
+      }
+    }
+    if (object(item.action.env)) {
+      var envKeys = Object.keys(item.action.env);
+      var envChanged = false;
+      var envCopy = null;
+      for (var ek = 0; ek < envKeys.length; ek++) {
+        var envKey = envKeys[ek];
+        var envVal = item.action.env[envKey];
+        if (typeof envVal !== 'string') continue;
+        var nextEnvVal = redactText(envVal);
+        if (nextEnvVal !== envVal) {
+          if (!envCopy) envCopy = clone(item.action.env);
+          envCopy[envKey] = nextEnvVal;
+          envChanged = true;
+        }
+      }
+      if (envChanged) {
+        if (!actionCopy) actionCopy = clone(item.action);
+        actionCopy.env = envCopy;
+      }
+    }
+    if (actionCopy) ensure().action = actionCopy;
+    return copy || item;
+  }
+  if (item.type === 'mcp_call') {
+    if (typeof item.arguments === 'string') {
+      var nextMcpArgs = redactText(item.arguments);
+      if (nextMcpArgs !== item.arguments) ensure().arguments = nextMcpArgs;
+    }
+    if (typeof item.output === 'string') {
+      var nextMcpOut = redactText(item.output);
+      if (nextMcpOut !== item.output) ensure().output = nextMcpOut;
+    } else if (Array.isArray(item.output)) {
+      var nextMcpOutBlocks = redactBlocks(item.output, redactText);
+      if (nextMcpOutBlocks !== item.output) ensure().output = nextMcpOutBlocks;
     }
     return copy || item;
   }

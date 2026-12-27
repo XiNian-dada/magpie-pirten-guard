@@ -437,3 +437,63 @@ test('foldEnabled: false skips history folding and continuation stripping while 
   const clean = run({ input: history(95) }, { options: { foldEnabled: false, stripContinuationFields: false } })
   assert.equal(clean, undefined, 'clean long history stays untouched when foldEnabled is false')
 })
+
+test('expanded secret rules mask summary_text, headers, cookies, db urls, and env assignments idempotently without touching normal code', () => {
+  const samples = [
+    message('user', [
+      'OPENAI_sk-' + 'a'.repeat(20),
+      'Authorization: Bearer short1234',
+      'Authorization: Basic dXNlcjpwYXNz',
+      'Cookie: session=abc123def456; sid=xyz',
+      'X-API-Key: mysecretkey123456',
+      '_authToken=tok1234567890',
+      'API_KEY="abcd1234efgh5678ijkl"',
+      'token=0123456789abcdef0123456789abcdef',
+      'postgres://admin:supersecret@db.example.com:5432/app',
+      'whsec_' + 'w'.repeat(24),
+      'ya29.' + 'g'.repeat(30),
+      'pypi-AgEI' + 'p'.repeat(24),
+      'dop_v1_' + 'd'.repeat(20),
+      '123456789:' + 't'.repeat(35),
+      'https://hooks.slack.com/services/T00000000/B00000000/' + 's'.repeat(16),
+    ].join('\n')),
+    { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'saw sk-proj-' + 'm'.repeat(20) }] },
+    { type: 'local_shell_call', call_id: 'sh1', action: { command: ['echo', 'ok'], env: { MY_TOKEN: 'ghp_' + 'x'.repeat(24) } } },
+    { type: 'mcp_call', arguments: '{"auth":"Bearer tok987654"}', output: [{ type: 'output_text', text: 'Cookie: auth=secret999' }] },
+  ]
+  const res = run({ input: samples }, { options: { foldEnabled: false, stripContinuationFields: false } })
+  assert.ok(res)
+  const outText = res.input[0].content[0].text
+  assert.equal(outText.includes('a'.repeat(20)), false)
+  assert.equal(outText.includes('short1234'), false)
+  assert.equal(outText.includes('dXNlcjpwYXNz'), false)
+  assert.equal(outText.includes('abc123def456'), false)
+  assert.equal(outText.includes('mysecretkey123456'), false)
+  assert.equal(outText.includes('tok1234567890'), false)
+  assert.equal(outText.includes('abcd1234efgh5678ijkl'), false)
+  assert.equal(outText.includes('0123456789abcdef'), false)
+  assert.equal(outText.includes('supersecret'), false)
+  assert.equal(outText.includes('w'.repeat(24)), false)
+  assert.equal(outText.includes('g'.repeat(30)), false)
+  assert.equal(outText.includes('p'.repeat(24)), false)
+  assert.equal(outText.includes('d'.repeat(20)), false)
+  assert.equal(outText.includes('t'.repeat(35)), false)
+  assert.equal(outText.includes('s'.repeat(16)), false)
+  assert.equal(res.input[1].summary[0].text, 'saw [REDACTED_KEY]')
+  assert.equal(res.input[2].action.env.MY_TOKEN, '[REDACTED_TOKEN]')
+  assert.equal(res.input[3].arguments, '{"auth":"Bearer [REDACTED_TOKEN]"}')
+  assert.equal(res.input[3].output[0].text, 'Cookie: [REDACTED_COOKIE]')
+  // Idempotent on second pass.
+  assert.equal(run(res, { options: { foldEnabled: false, stripContinuationFields: false } }), undefined)
+  // No false positives on ordinary code, URLs with ports, or prose.
+  const benign = [
+    message('user', [
+      'Basic settings panel and task-manager / disk-usage',
+      'const key = config.apiKey; token = this.authToken; password = process.env.PW;',
+      'const url = "https://example.com:8080/api/v1";',
+      'const label = "authorization";',
+      'password = my_local_var;',
+    ].join('\n')),
+  ]
+  assert.equal(run({ input: benign }, { options: { foldEnabled: false, stripContinuationFields: false } }), undefined)
+})
