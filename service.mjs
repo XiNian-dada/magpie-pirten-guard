@@ -120,6 +120,7 @@ async function startMonitorService(rawOptions = {}) {
         return
       }
       if (!config.enabled) {
+        relayReused = false
         flushSnapshot({ ready: false, port: config.port })
         return
       }
@@ -142,6 +143,7 @@ async function startMonitorService(rawOptions = {}) {
       try {
         await candidate.start()
         relay = candidate
+        relayReused = false
         flushSnapshot()
         return
       } catch (err) {
@@ -151,19 +153,48 @@ async function startMonitorService(rawOptions = {}) {
     }
   }
 
-  await attachOrStart()
+  let closed = false
+  let takeoverPending = false
+  const tryAttachOrStart = async () => {
+    if (closed || relay || takeoverPending) return
+    takeoverPending = true
+    try {
+      await attachOrStart()
+    } catch (err) {
+      flushSnapshot({ ready: false, port: config.port })
+      console.warn(`[magpie-pirten-continuation] relay warning: ${err?.message || err}`)
+    } finally {
+      takeoverPending = false
+    }
+  }
+
+  try {
+    await attachOrStart()
+  } catch (err) {
+    flushSnapshot({ ready: false, port: config.port })
+    console.warn(`[magpie-pirten-continuation] relay warning: ${err?.message || err}`)
+  }
 
   timer = setInterval(async () => {
-    if (relayReused) {
-      const health = await probeHealth(config.port)
-      if (health) {
-        lastRemoteStatus = health
-        if (Array.isArray(health.recentEvents)) recentEvents = health.recentEvents
-      }
-      flushSnapshot(health ?? { ready: false, port: config.port })
-    } else {
+    if (closed) return
+    if (relay) {
       flushSnapshot()
+      return
     }
+    if (!config.enabled) {
+      flushSnapshot({ ready: false, port: config.port })
+      return
+    }
+    const health = await probeHealth(config.port)
+    if (health) {
+      relayReused = true
+      lastRemoteStatus = health
+      if (Array.isArray(health.recentEvents)) recentEvents = health.recentEvents
+      flushSnapshot(health)
+      return
+    }
+    flushSnapshot({ ready: false, port: config.port })
+    await tryAttachOrStart()
   }, 3000)
   timer.unref?.()
 
@@ -171,6 +202,7 @@ async function startMonitorService(rawOptions = {}) {
     port: relay?.status?.port ?? config.port,
     reused: relayReused,
     async close() {
+      closed = true
       if (timer) { clearInterval(timer); timer = null }
       if (relay) await relay.close()
       activeController = null
