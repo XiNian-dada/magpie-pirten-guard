@@ -14,7 +14,7 @@ function usage() {
 Start options:
   --upstream <url>          Upstream base URL (env PIRTEN_UPSTREAM_BASE, default https://free.pirten.com/v1)
   --port <n>                Loopback port to listen on (env PIRTEN_RELAY_PORT, default 18886)
-  --rotate-every <n>        Rotate session alias before request N+1 (env PIRTEN_ROTATE_EVERY, default 90)
+  --rotate-every <n>        Rotate session alias before request N+1; 0 disables rotation (env PIRTEN_ROTATE_EVERY, default 0)
   --state <path>            Session state JSON path (env PIRTEN_STATE_FILE)
   --vision <mode>           off | cache | ocr | magpie | auto (env PIRTEN_VISION_MODE, default cache)
   --timeout-ms <n>          Upstream request timeout in ms
@@ -76,7 +76,7 @@ async function runStart(args) {
   ]))
   const upstreamBase = flags['--upstream'] ?? nonemptyEnv('PIRTEN_UPSTREAM_BASE') ?? 'https://free.pirten.com/v1'
   const port = parseIntFlag('--port', String(flags['--port'] ?? nonemptyEnv('PIRTEN_RELAY_PORT') ?? '18886'), 1, 65535)
-  const rotateEvery = parseIntFlag('--rotate-every', String(flags['--rotate-every'] ?? nonemptyEnv('PIRTEN_ROTATE_EVERY') ?? '90'), 1, 99)
+  const rotateEvery = parseIntFlag('--rotate-every', String(flags['--rotate-every'] ?? nonemptyEnv('PIRTEN_ROTATE_EVERY') ?? '0'), 0, 99)
   const visionMode = flags['--vision'] ?? nonemptyEnv('PIRTEN_VISION_MODE') ?? 'cache'
   if (!VISION_MODES.has(visionMode)) {
     throw new Error(`--vision must be one of: ${Array.from(VISION_MODES).join(', ')}`)

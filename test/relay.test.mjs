@@ -868,3 +868,71 @@ test('wrapup mode also accepts a fenced ```handoff reply from read-only sessions
     assert.equal(seen[2].body.input[2].content[0].text, 'continue')
   } finally { await f.dispose() }
 })
+
+test('passes through GET /v1/models and GET /v1/models/:id without counting sessions or rotating', async () => {
+  const seen = []
+  const f = await fixture((req, res) => {
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization })
+    if (req.url === '/v1/models?limit=10') {
+      response(res, 200, { object: 'list', data: [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6.2-sol' }] })
+      return
+    }
+    if (req.url === '/v1/models/gpt-6.3-astra') {
+      response(res, 200, { id: 'gpt-6.3-astra', object: 'model' })
+      return
+    }
+    response(res, 404, { error: { message: 'not found' } })
+  })
+  try {
+    const noAuth = await fetch(f.base + '/v1/models')
+    assert.equal(noAuth.status, 401)
+
+    const withOrigin = await fetch(f.base + '/v1/models', {
+      headers: { authorization: 'Bearer test', origin: 'https://evil.example' },
+    })
+    assert.equal(withOrigin.status, 403)
+
+    const listRes = await fetch(f.base + '/v1/models?limit=10', {
+      headers: { authorization: 'Bearer test' },
+    })
+    assert.equal(listRes.status, 200)
+    const listJson = await listRes.json()
+    assert.equal(listJson.data.length, 2)
+    assert.equal(listJson.data[0].id, 'gpt-6.3-astra')
+
+    const itemRes = await fetch(f.base + '/v1/models/gpt-6.3-astra', {
+      headers: { authorization: 'Bearer test' },
+    })
+    assert.equal(itemRes.status, 200)
+    const itemJson = await itemRes.json()
+    assert.equal(itemJson.id, 'gpt-6.3-astra')
+
+    const badTraversal = await fetch(f.base + '/v1/models/%2e%2e', {
+      headers: { authorization: 'Bearer test' },
+    })
+    assert.ok(badTraversal.status === 400 || badTraversal.status === 404)
+
+    const badSlash = await fetch(f.base + '/v1/models/foo%2fbar', {
+      headers: { authorization: 'Bearer test' },
+    })
+    assert.equal(badSlash.status, 400)
+
+    const badBackslash = await fetch(f.base + '/v1/models/foo%5cbar', {
+      headers: { authorization: 'Bearer test' },
+    })
+    assert.equal(badBackslash.status, 400)
+
+    const postModels = await fetch(f.base + '/v1/models', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test' },
+    })
+    assert.equal(postModels.status, 404)
+
+    assert.equal(seen.length, 2)
+    assert.equal(seen[0].url, '/v1/models?limit=10')
+    assert.equal(seen[1].url, '/v1/models/gpt-6.3-astra')
+    assert.equal(f.relay.status.requests, 0)
+    assert.equal(f.relay.status.sessions, 0)
+    assert.equal(f.relay.status.rotations, 0)
+  } finally { await f.dispose() }
+})
