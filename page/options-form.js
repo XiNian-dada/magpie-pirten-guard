@@ -33,13 +33,15 @@
     const patterns = Array.isArray(source.redactPatterns) ? source.redactPatterns : [];
     return {
       enabled: source.enabled !== false,
+      foldEnabled: source.foldEnabled === true,
       redactSecrets: source.redactSecrets !== false,
       stripContinuationFields: source.stripContinuationFields === true,
       rotatePromptCacheKey: source.rotatePromptCacheKey === true,
       providerIdsText: providers.join(', '),
+      warnTurns: String(Number.isSafeInteger(source.warnTurns) ? source.warnTurns : 80),
       triggerTurns: String(Number.isSafeInteger(source.triggerTurns) ? source.triggerTurns : 90),
       maxRetainedTurns: String(Number.isSafeInteger(source.maxRetainedTurns) ? source.maxRetainedTurns : 14),
-      rotateEvery: String(Number.isSafeInteger(source.rotateEvery) ? source.rotateEvery : 90),
+      rotateEvery: String(Number.isSafeInteger(source.rotateEvery) ? source.rotateEvery : 0),
       visionMode: VALID_VISION_MODES.includes(source.visionMode) ? source.visionMode : 'cache',
       redactTermsText: terms.join('\n'),
       redactPatternsText: patterns.length > 0 ? JSON.stringify(patterns, null, 2) : '[]',
@@ -75,16 +77,18 @@
       return { ok: false, error: `供应商 ID 最多 ${MAX_PROVIDERS} 个` };
     }
 
-    const trigger = parseBoundedInt('折叠阈值 triggerTurns', form?.triggerTurns, 2, 99);
+    const warnTurns = parseBoundedInt('收尾提醒阈值 warnTurns', form?.warnTurns ?? 80, 1, 99);
+    if (warnTurns.error) return { ok: false, error: warnTurns.error };
+    const trigger = parseBoundedInt('折叠阈值 triggerTurns', form?.triggerTurns ?? 90, 2, 99);
     if (trigger.error) return { ok: false, error: trigger.error };
-    const retained = parseBoundedInt('保留段数 maxRetainedTurns', form?.maxRetainedTurns, 1, trigger.value - 1);
+    const retained = parseBoundedInt('保留段数 maxRetainedTurns', form?.maxRetainedTurns ?? 14, 1, trigger.value - 1);
     if (retained.error) return { ok: false, error: retained.error };
-    const rotateEvery = parseBoundedInt('轮换阈值 rotateEvery', form?.rotateEvery, 1, 99);
+    const rotateEvery = parseBoundedInt('轮换阈值 rotateEvery', form?.rotateEvery ?? 0, 0, 99);
     if (rotateEvery.error) return { ok: false, error: rotateEvery.error };
 
     const visionMode = String(form?.visionMode ?? 'cache');
     if (!VALID_VISION_MODES.includes(visionMode)) {
-      return { ok: false, error: `不支持的图片策略: ${visionMode}` };
+      return { ok: false, error: `不支持的媒体策略: ${visionMode}` };
     }
 
     const rawTerms = String(form?.redactTermsText ?? '')
@@ -146,12 +150,11 @@
         } catch (err) {
           return { ok: false, error: `第 ${i + 1} 条正则无效: ${err?.message || err}` };
         }
-        const normalized = {
+        redactPatterns.push({
           pattern: entry.pattern,
           flags,
           replacement: entry.replacement !== undefined ? entry.replacement : '[REDACTED_PATTERN]',
-        };
-        redactPatterns.push(normalized);
+        });
       } else {
         return { ok: false, error: `第 ${i + 1} 条正则必须是字符串或 { pattern, flags?, replacement? } 对象` };
       }
@@ -161,7 +164,9 @@
       ok: true,
       patch: {
         enabled: Boolean(form?.enabled),
+        foldEnabled: Boolean(form?.foldEnabled),
         providerIds,
+        warnTurns: warnTurns.value,
         triggerTurns: trigger.value,
         maxRetainedTurns: retained.value,
         rotateEvery: rotateEvery.value,
@@ -180,10 +185,12 @@
     return { ...base, ...patch };
   }
 
-  globalThis.PirtenOptionsForm = {
+  const api = {
     VALID_VISION_MODES,
     formatFormValues,
     parseAndValidateForm,
     mergeOptions,
   };
+  globalThis.PirtenGuardOptionsForm = api;
+  globalThis.PirtenOptionsForm = api;
 })();

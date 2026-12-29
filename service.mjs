@@ -1,5 +1,6 @@
 // Magpie Bun plugin host entrypoint — export ONLY the plugin factory function.
 import http from 'node:http'
+import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -7,13 +8,22 @@ import { createRelay } from './lib/relay.mjs'
 import { createMediaConverter } from './lib/media.mjs'
 import { buildSnapshot, writeDataScriptAtomic } from './lib/status-snapshot.mjs'
 
-const SERVICE_NAME = 'magpie-pirten-continuation'
+const SERVICE_NAME = 'magpie-pirten-guard'
+const KNOWN_SERVICE_NAMES = new Set(['magpie-pirten-guard', 'magpie-pirten-continuation'])
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DATA_JS_PATH = join(HERE, 'page', 'data.js')
 const DEFAULT_UPSTREAM = 'https://free.pirten.com/v1'
 const DEFAULT_PORT = 18886
 const DEFAULT_ROTATE_EVERY = 0
+const DEFAULT_WARN_TURNS = 80
 const DEFAULT_VISION_MODE = 'cache'
+
+function defaultDataDir() {
+  const base = join(homedir(), '.config', 'magpie')
+  const guardDir = join(base, 'pirten-guard')
+  const legacyDir = join(base, 'pirten-continuation')
+  return existsSync(guardDir) ? guardDir : existsSync(legacyDir) ? legacyDir : guardDir
+}
 
 function normalizeServiceOptions(raw = {}) {
   const source = raw && typeof raw === 'object' ? raw : {}
@@ -23,13 +33,23 @@ function normalizeServiceOptions(raw = {}) {
   }
   const visionMode = ['off', 'cache', 'ocr', 'magpie', 'auto'].includes(source.visionMode) ? source.visionMode : DEFAULT_VISION_MODE
   const upstreamBase = typeof source.upstreamBase === 'string' && source.upstreamBase.trim() ? source.upstreamBase.trim() : DEFAULT_UPSTREAM
-  let upstreamLabel = `${DEFAULT_UPSTREAM}/responses`
+  let upstreamLabel = DEFAULT_UPSTREAM
   try {
     const u = new URL(upstreamBase)
-    upstreamLabel = `${u.origin}${u.pathname.replace(/\/+$/, '') || '/v1'}/responses`
+    let p = u.pathname.replace(/\/+$/, '')
+    if (p.endsWith('/responses')) p = p.slice(0, -'/responses'.length)
+    upstreamLabel = `${u.origin}${p || '/v1'}`
   } catch { /* relay will validate */ }
+  const providerIds = Array.isArray(source.providerIds)
+    ? source.providerIds.filter(s => typeof s === 'string' && s.trim()).map(s => s.trim()).slice(0, 16)
+    : []
+  const dataDir = defaultDataDir()
   return {
     enabled: source.enabled !== false,
+    foldEnabled: source.foldEnabled === true,
+    redactSecrets: source.redactSecrets !== false,
+    providerIds: providerIds.length > 0 ? providerIds : ['pirten', 'pirten-2'],
+    warnTurns: num(source.warnTurns, DEFAULT_WARN_TURNS, 1, 99),
     triggerTurns: num(source.triggerTurns, 90, 2, 99),
     maxRetainedTurns: num(source.maxRetainedTurns, 14, 1, 98),
     rotateEvery: num(source.rotateEvery, DEFAULT_ROTATE_EVERY, 0, 99),
@@ -41,10 +61,10 @@ function normalizeServiceOptions(raw = {}) {
     rotatePromptCacheKey: source.rotatePromptCacheKey === true,
     stateFile: typeof source.stateFile === 'string' && source.stateFile.trim()
       ? source.stateFile.trim()
-      : join(homedir(), '.config', 'magpie', 'pirten-continuation', 'sessions.json'),
+      : join(dataDir, 'sessions.json'),
     mediaCacheDir: typeof source.mediaCacheDir === 'string' && source.mediaCacheDir.trim()
       ? source.mediaCacheDir.trim()
-      : join(homedir(), '.config', 'magpie', 'pirten-continuation', 'media'),
+      : join(dataDir, 'media'),
   }
 }
 
@@ -57,7 +77,7 @@ function probeHealth(port) {
       res.on('end', () => {
         try {
           const parsed = JSON.parse(body)
-          if (res.statusCode === 200 && parsed && parsed.service === SERVICE_NAME && parsed.ready === true) {
+          if (res.statusCode === 200 && parsed && KNOWN_SERVICE_NAMES.has(parsed.service) && parsed.ready === true) {
             resolveProbe(parsed)
             return
           }
@@ -162,7 +182,7 @@ async function startMonitorService(rawOptions = {}) {
       await attachOrStart()
     } catch (err) {
       flushSnapshot({ ready: false, port: config.port })
-      console.warn(`[magpie-pirten-continuation] relay warning: ${err?.message || err}`)
+      console.warn(`[${SERVICE_NAME}] relay warning: ${err?.message || err}`)
     } finally {
       takeoverPending = false
     }
@@ -172,7 +192,7 @@ async function startMonitorService(rawOptions = {}) {
     await attachOrStart()
   } catch (err) {
     flushSnapshot({ ready: false, port: config.port })
-    console.warn(`[magpie-pirten-continuation] relay warning: ${err?.message || err}`)
+    console.warn(`[${SERVICE_NAME}] relay warning: ${err?.message || err}`)
   }
 
   timer = setInterval(async () => {
@@ -211,11 +231,11 @@ async function startMonitorService(rawOptions = {}) {
   return activeController
 }
 
-export const PirtenContinuation = async (_input, options) => {
+export const PirtenGuard = async (_input, options) => {
   try {
     await startMonitorService(options)
   } catch (err) {
-    console.warn(`[magpie-pirten-continuation] relay warning: ${err?.message || err}`)
+    console.warn(`[${SERVICE_NAME}] relay warning: ${err?.message || err}`)
   }
   return {}
 }
@@ -223,7 +243,7 @@ export const PirtenContinuation = async (_input, options) => {
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
   const svc = await startMonitorService({})
-  console.log(`magpie-pirten-continuation relay ${svc.reused ? 'reused' : 'listening'} on http://127.0.0.1:${svc.port}`)
+  console.log(`${SERVICE_NAME} relay ${svc.reused ? 'reused' : 'listening'} on http://127.0.0.1:${svc.port}`)
   for (const sig of ['SIGINT', 'SIGTERM']) {
     process.once(sig, async () => {
       try { await svc.close() } finally { process.exit(0) }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Standalone loopback relay CLI for continuing Pirten Responses conversations past 100 calls. */
+/** Standalone loopback relay CLI for Pirten media caching, model list passthrough, and 80-turn monitoring. */
 import { createRelay } from '../lib/relay.mjs'
 import { createMediaConverter } from '../lib/media.mjs'
 

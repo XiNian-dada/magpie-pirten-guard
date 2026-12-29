@@ -94,6 +94,11 @@ body {
   font-size: 12px;
 }
 
+.notice.err {
+  border-color: color-mix(in srgb, var(--err) 50%, transparent);
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+}
+
 .tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -173,7 +178,15 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.session-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .mono {
@@ -194,7 +207,8 @@ body {
   background: var(--accent);
 }
 
-.bar-fill.near { background: var(--warn); }
+.bar-fill.near, .bar-fill.warn { background: var(--warn); }
+.bar-fill.limit { background: var(--err); }
 .bar-fill.rotate { background: var(--ok); }
 
 .table-wrap { overflow-x: auto; }
@@ -230,11 +244,11 @@ body {
 
 .tag.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
 .tag.near, .tag.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
-.tag.err { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, transparent); }
+.tag.err, .tag.limit { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, transparent); }
 
 .kv-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 8px 16px;
   font-size: 12px;
 }
@@ -281,7 +295,7 @@ body {
 
 .field-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
   gap: 10px 12px;
 }
 
@@ -315,6 +329,29 @@ body {
 .textarea {
   resize: vertical;
   line-height: 1.45;
+}
+
+.legacy-box {
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--muted) 5%, transparent);
+}
+
+.legacy-box > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.legacy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .form-actions {

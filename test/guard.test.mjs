@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { onProvider } from '../pirten-continuation.middleware.js'
+import { onProvider } from '../pirten-guard.middleware.js'
 
 const DEFAULT_OPTIONS = { enabled: true, triggerTurns: 90, maxRetainedTurns: 14 }
 const modelTypes = new Set(['reasoning', 'function_call', 'custom_tool_call', 'local_shell_call'])
