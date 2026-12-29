@@ -17,6 +17,9 @@ const DEFAULT_PORT = 18886
 const DEFAULT_ROTATE_EVERY = 0
 const DEFAULT_WARN_TURNS = 80
 const DEFAULT_VISION_MODE = 'cache'
+const DEFAULT_MAX_INFLIGHT = 64
+const PROBE_TIMEOUT_MS = 2000
+const SNAPSHOT_MIN_INTERVAL_MS = 2500
 
 function defaultDataDir() {
   const base = join(homedir(), '.config', 'magpie')
@@ -54,6 +57,7 @@ function normalizeServiceOptions(raw = {}) {
     maxRetainedTurns: num(source.maxRetainedTurns, 14, 1, 98),
     rotateEvery: num(source.rotateEvery, DEFAULT_ROTATE_EVERY, 0, 99),
     port: num(source.port, DEFAULT_PORT, 1, 65535),
+    maxInflight: num(source.maxInflight, DEFAULT_MAX_INFLIGHT, 1, 1024),
     visionMode,
     upstreamBase,
     upstreamLabel,
@@ -70,7 +74,7 @@ function normalizeServiceOptions(raw = {}) {
 
 function probeHealth(port) {
   return new Promise(resolveProbe => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/health', timeout: 500 }, res => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/health', timeout: PROBE_TIMEOUT_MS }, res => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', chunk => { if (body.length < 4096) body += chunk })
@@ -99,8 +103,12 @@ async function startMonitorService(rawOptions = {}) {
   let relay = null
   let relayReused = false
   let timer = null
+  let flushTimer = null
+  let lastFlushAt = 0
+  let pendingOverride = null
   let lastRemoteStatus = null
   let writePending = false
+  let closed = false
 
   const flushSnapshot = (statusOverride = null) => {
     if (writePending) return
@@ -115,11 +123,27 @@ async function startMonitorService(rawOptions = {}) {
         relayReused,
       })
       writeDataScriptAtomic(DATA_JS_PATH, snapshot)
+      lastFlushAt = Date.now()
     } catch {
       // Snapshot failure must never break request proxying.
     } finally {
       writePending = false
     }
+  }
+
+  const scheduleFlushSnapshot = (statusOverride = null) => {
+    if (closed) return
+    if (statusOverride !== null) pendingOverride = statusOverride
+    if (flushTimer) return
+    const wait = Math.max(0, SNAPSHOT_MIN_INTERVAL_MS - (Date.now() - lastFlushAt))
+    flushTimer = setTimeout(() => {
+      flushTimer = null
+      if (closed) return
+      const override = pendingOverride
+      pendingOverride = null
+      flushSnapshot(override)
+    }, wait)
+    flushTimer.unref?.()
   }
 
   const isTransientHandoffError = (err) => {
@@ -152,12 +176,13 @@ async function startMonitorService(rawOptions = {}) {
         upstreamBase: config.upstreamBase,
         port: config.port,
         rotateEvery: config.rotateEvery,
+        maxInflight: config.maxInflight,
         stateFile: config.stateFile,
         mediaConverter,
         onEvent(event) {
           recentEvents.unshift(event)
           if (recentEvents.length > 30) recentEvents.length = 30
-          flushSnapshot()
+          scheduleFlushSnapshot()
         },
       })
       try {
@@ -168,12 +193,11 @@ async function startMonitorService(rawOptions = {}) {
         return
       } catch (err) {
         if (!isTransientHandoffError(err) || attempt === 7) throw err
-        await new Promise(resolveWait => setTimeout(resolveWait, 400))
+        await new Promise(resolveWait => setTimeout(resolveWait, 600))
       }
     }
   }
 
-  let closed = false
   let takeoverPending = false
   const tryAttachOrStart = async () => {
     if (closed || relay || takeoverPending) return
@@ -198,11 +222,11 @@ async function startMonitorService(rawOptions = {}) {
   timer = setInterval(async () => {
     if (closed) return
     if (relay) {
-      flushSnapshot()
+      scheduleFlushSnapshot()
       return
     }
     if (!config.enabled) {
-      flushSnapshot({ ready: false, port: config.port })
+      scheduleFlushSnapshot({ ready: false, port: config.port })
       return
     }
     const health = await probeHealth(config.port)
@@ -210,7 +234,7 @@ async function startMonitorService(rawOptions = {}) {
       relayReused = true
       lastRemoteStatus = health
       if (Array.isArray(health.recentEvents)) recentEvents = health.recentEvents
-      flushSnapshot(health)
+      scheduleFlushSnapshot(health)
       return
     }
     flushSnapshot({ ready: false, port: config.port })
@@ -224,6 +248,7 @@ async function startMonitorService(rawOptions = {}) {
     async close() {
       closed = true
       if (timer) { clearInterval(timer); timer = null }
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
       if (relay) await relay.close()
       activeController = null
     },

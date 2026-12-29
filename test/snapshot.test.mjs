@@ -90,6 +90,20 @@ test('buildSnapshot redacts secrets, flags >=80 warn and >=100 limit when rotate
     assert.equal(raw.includes('</script>'), false)
     assert.match(raw, /__PIRTEN_GUARD_DATA__/)
     assert.match(raw, /\\u003c\/script>/)
+
+    // Verify stat-cached readers return fresh data when files change
+    await writeFile(stateFile, JSON.stringify({
+      version: 1,
+      sessions: { [fullHash]: { alias, count: 91 } },
+    }))
+    const updatedSnap = buildSnapshot({
+      relayStatus: { ready: true, port: 18886, requests: 13, rotations: 0, retries: 0 },
+      config: { warnTurns: 80, rotateEvery: 0, port: 18886, visionMode: 'cache' },
+      stateFile, mediaCacheDir: mediaDir, usageFile, providersFile,
+    })
+    assert.equal(updatedSnap.sessions.total, 1)
+    assert.equal(updatedSnap.sessions.maxCount, 91)
+    assert.equal(updatedSnap.sessions.items[0].state, 'warn')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

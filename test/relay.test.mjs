@@ -936,3 +936,25 @@ test('passes through GET /v1/models and GET /v1/models/:id without counting sess
     assert.equal(f.relay.status.rotations, 0)
   } finally { await f.dispose() }
 })
+
+test('coalesces steady-state count saves and flushes final counts cleanly on close()', async () => {
+  const f = await fixture((req, res) => {
+    req.resume()
+    req.on('end', () => response(res, 200, { ok: true }))
+  }, { rotateEvery: 0, stateFlushMs: 60000 })
+  try {
+    for (let i = 0; i < 4; i++) {
+      const r = await fetch(f.base + '/v1/responses', {
+        method: 'POST',
+        headers: { authorization: 'Bearer test', 'x-session-id': 'coalesce-sid', 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'm', input: [] }),
+      })
+      assert.equal(r.status, 200)
+    }
+    const beforeClose = JSON.parse(await readFile(f.relay.stateFile, 'utf8'))
+    assert.equal(Object.values(beforeClose.sessions)[0].count, 1)
+    await f.relay.close()
+    const afterClose = JSON.parse(await readFile(f.relay.stateFile, 'utf8'))
+    assert.equal(Object.values(afterClose.sessions)[0].count, 4)
+  } finally { await f.dispose() }
+})
