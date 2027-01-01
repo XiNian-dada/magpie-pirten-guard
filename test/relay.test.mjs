@@ -958,3 +958,22 @@ test('coalesces steady-state count saves and flushes final counts cleanly on clo
     assert.equal(Object.values(afterClose.sessions)[0].count, 4)
   } finally { await f.dispose() }
 })
+
+test('surfaces safe redacted error detail when upstream fetch fails', async () => {
+  const f = await fixture((req, res) => {
+    req.resume()
+    req.on('end', () => res.socket?.destroy())
+  })
+  try {
+    const r = await fetch(f.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-secret-token', 'x-session-id': 'err-detail-sid', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', input: [] }),
+    })
+    assert.equal(r.status, 502)
+    const body = await r.json()
+    assert.match(body.error.message, /^relay could not forward request \(.+\)$/)
+    assert.equal(body.error.message.includes('test-secret-token'), false)
+    assert.equal(body.error.message.includes('http://'), false)
+  } finally { await f.dispose() }
+})
